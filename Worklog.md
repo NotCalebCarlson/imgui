@@ -23,3 +23,14 @@ Github commits 9556772 to 2d1d5f6:<br>
 * Refined UI layout to display hardware specs of the computer.
 * Began roughing out support for multi-threaded operations. <br>
 (Keeping the UI responsive as updates and other tasks are being executed.)
+
+# November 19
+
+2 hours today <br>
+11 hours total
+
+Github commits cbbfeb0 to 1ae3f0f <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/1ae3f0fb2955c3e4be55b12518fe006d8a5f6ef7)
+
+* Created a SafeThread class to support safer and easier thread managment.
+* The SafeTrhead class utilizes both mutex locks and std::atomic<> variables to avoid race conditions.
