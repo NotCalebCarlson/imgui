@@ -1,0 +1,25 @@
+# November 16
+
+5 hours today <br>
+5 hours total
+
+Github commits fe241e2 to 62f425b: <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/62f425baad71f2583ae2d14f45d900bed9b3e5af)
+
+* Used AI to generate a starter project using Dear ImGui.
+* Configured project to target both Windows and Linux using GLFW and OpenGL.
+* Decided to drop multi-platform support in favor of a minimal DirectX11 build.
+* Added support for wine (wine is not an emulator) for testing on Linux.
+* Began creating the UI for the program using Dear ImGui.
+
+# November 17
+
+4 hours today <br>
+9 hours total
+
+Github commits 9556772 to 2d1d5f6:<br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/2d1d5f60ddaa2cad9708ed72f34bc8c216f12469)
+
+* Refined UI layout to display hardware specs of the computer.
+* Began roughing out support for multi-threaded operations. <br>
+(Keeping the UI responsive as updates and other tasks are being executed.)
