@@ -5,5 +5,6 @@ pkgs.mkShell {
     gnumake
     pkgsCross.mingwW64.buildPackages.gcc
     wine64
+    cmake
   ];
 }

@@ -4,6 +4,7 @@
 #include <ctime>
 #include <thread>
 #include <chrono>
+#include <windows.h>
 #include "safe_thread.hpp"
 
 using namespace ImGui;
@@ -15,13 +16,12 @@ struct HardwareSpecs {
 
 void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 {
-    while (!thread->MasterRequestingStop())
+    while (!thread->MasterRequestingStop(20, 50))
     {
         {
             auto data = thread->Lock();
             data->counter += 1;
         }
-        std::this_thread::sleep_for(1s);
     }
 }
 
@@ -55,6 +55,10 @@ void RenderUI() {
     if (Button("Stop Early")) {
         thread_hardware_specs.RequestStop();
         std::cout << __cplusplus << std::endl;
+        SYSTEM_INFO sysInfo;
+        GetSystemInfo(&sysInfo);
+        std::cout << "Logical Processors: " << sysInfo.dwNumberOfProcessors << "\n";
+        std::cout << "Processor Type:" << sysInfo.dwProcessorType << "\n";
     }
 
     {

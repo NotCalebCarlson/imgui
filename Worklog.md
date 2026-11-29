@@ -34,3 +34,12 @@ Github commits cbbfeb0 to 1ae3f0f <br>
 
 * Created a SafeThread class to support safer and easier thread managment.
 * The SafeTrhead class utilizes both mutex locks and std::atomic<> variables to avoid race conditions.
+
+# November 29
+
+4 hours today <br>
+15 hours total
+
+* Added git submodule 'hwinfo' for detecting the hardware configuration of the host.
+* Added cmake generation of 'pci.ids.h'
+* Switched from a make using MinGW and GCC to Zig (cmake is still used to generate 'pci.ids.h')
