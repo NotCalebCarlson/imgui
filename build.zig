@@ -1,0 +1,112 @@
+const std = @import("std");
+
+const imgui = "external/imgui/";
+const hwinfo = "external/hwinfo/";
+
+const cpp_sources = [_][]const u8{
+    "src/main.cpp",
+    "src/ui.cpp",
+
+    imgui ++ "imgui.cpp",
+    imgui ++ "imgui_draw.cpp",
+    imgui ++ "imgui_demo.cpp",
+    imgui ++ "imgui_tables.cpp",
+    imgui ++ "imgui_widgets.cpp",
+    imgui ++ "backends/imgui_impl_win32.cpp",
+    imgui ++ "backends/imgui_impl_dx11.cpp",
+
+    hwinfo ++ "src/windows/battery.cpp",
+    hwinfo ++ "src/windows/computer.cpp",
+    hwinfo ++ "src/windows/cpu.cpp",
+    hwinfo ++ "src/windows/disk.cpp",
+    hwinfo ++ "src/windows/gpu.cpp",
+    hwinfo ++ "src/windows/mainboard.cpp",
+    hwinfo ++ "src/windows/network.cpp",
+    hwinfo ++ "src/windows/os.cpp",
+    hwinfo ++ "src/windows/ram.cpp",
+    hwinfo ++ "src/windows/resource_limits.cpp",
+    hwinfo ++ "src/windows/virtualization.cpp",
+    hwinfo ++ "src/windows/wmi_wrapper.cpp",
+    hwinfo ++ "src/windows/monitoring/cpu.cpp",
+    hwinfo ++ "src/windows/monitoring/gpu.cpp",
+    hwinfo ++ "src/windows/monitoring/ram.cpp",
+
+    hwinfo ++ "src/common/cpu_sampler.cpp",
+    hwinfo ++ "src/common/ram_smbios.cpp",
+    hwinfo ++ "src/common/gpu/backends.cpp",
+    hwinfo ++ "src/common/gpu/cuda.cpp",
+    hwinfo ++ "src/common/gpu/intel.cpp",
+    hwinfo ++ "src/common/gpu/level_zero.cpp",
+    hwinfo ++ "src/common/gpu/merge.cpp",
+    hwinfo ++ "src/common/gpu/nvidia.cpp",
+    hwinfo ++ "src/common/gpu/nvml.cpp",
+    hwinfo ++ "src/common/gpu/opencl.cpp",
+    hwinfo ++ "src/common/gpu/sampler.cpp",
+};
+
+const include_dirs = [_][]const u8{
+    "src",
+    "compat",
+    "include",
+    imgui,
+    imgui ++ "backends",
+    hwinfo ++ "include",
+    hwinfo ++ "src",
+    hwinfo ++ "third_party",
+};
+
+const system_libs = [_][]const u8{
+    "d3d11",    "dxgi",     "d3dcompiler_47", "gdi32",   "imm32",
+    "user32",   "kernel32", "shell32",        "dwmapi",  "wbemuuid",
+    "ole32",    "oleaut32", "iphlpapi",       "ws2_32",  "pdh",
+    "powrprof", "propsys",
+};
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{
+        .default_target = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu },
+    });
+    const optimize = b.standardOptimizeOption(.{});
+
+    const mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+
+    mod.addCSourceFiles(.{ .files = &cpp_sources, .flags = &.{"-std=c++23"} });
+    for (include_dirs) |dir| mod.addIncludePath(b.path(dir));
+    for (system_libs) |lib| mod.linkSystemLibrary(lib, .{});
+
+    embedPciHeader(b, mod, "pci.ids.h", "pci_ids", false);
+    embedPciHeader(b, mod, "pci_vendors.h", "pci_vendors", true);
+
+    const exe = b.addExecutable(.{ .name = "app", .root_module = mod });
+    exe.subsystem = .Windows;
+    b.installArtifact(exe);
+
+    const run = b.addSystemCommand(&.{"wine"});
+    run.addArtifactArg(exe);
+    run.setEnvironmentVariable("WINEDEBUG", "-all");
+    b.step("run", "Run the app under Wine").dependOn(&run.step);
+}
+
+/// Generates a header from pci.ids using hwinfo's CMake script.
+fn embedPciHeader(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    file_name: []const u8,
+    symbol: []const u8,
+    vendors_only: bool,
+) void {
+    const cmake = b.addSystemCommand(&.{"cmake"});
+    cmake.addPrefixedFileArg("-DINPUT=", b.path(hwinfo ++ "data/pci.ids"));
+    const header = cmake.addPrefixedOutputFileArg("-DOUTPUT=", file_name);
+    cmake.addArg(b.fmt("-DNAME={s}", .{symbol}));
+    if (vendors_only) cmake.addArg("-DVENDORS_ONLY=ON");
+    cmake.addArg("-P");
+    cmake.addFileArg(b.path(hwinfo ++ "data/embed.cmake"));
+
+    mod.addIncludePath(header.dirname());
+}
