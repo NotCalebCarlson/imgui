@@ -89,11 +89,15 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{ .name = "app", .root_module = mod });
     exe.subsystem = .Windows;
-    b.installArtifact(exe);
+    // Copy the executable to build-zig/ in the project root.
+    const copy = b.addUpdateSourceFiles();
+    copy.addCopyFileToSource(exe.getEmittedBin(), "build-zig/app.exe");
+    b.getInstallStep().dependOn(&copy.step);
 
     const run = b.addSystemCommand(&.{"wine"});
     run.addArtifactArg(exe);
     run.setEnvironmentVariable("WINEDEBUG", "-all");
+    run.step.dependOn(&copy.step);
     b.step("run", "Run the app under Wine").dependOn(&run.step);
 
     // Join the entries into a JSON array, dropping the per-feature CPU flags
@@ -105,7 +109,7 @@ pub fn build(b: *std.Build) void {
     ;
     const cdb = b.addSystemCommand(&.{ "sh", "-c", merge });
     cdb.setCwd(b.path("."));
-    cdb.step.dependOn(&exe.step);
+    cdb.step.dependOn(&copy.step);
     b.step("cdb", "Write compile_commands.json for clangd").dependOn(&cdb.step);
 }
 
