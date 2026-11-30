@@ -12,6 +12,12 @@ using namespace std::chrono_literals;
 
 struct HardwareSpecs {
     int counter = 0;
+    std::string computer_model;
+    std::vector<std::string> processors;
+    std::string memory;
+    std::string system_storage;
+    std::string wifi_adapter;
+    std::string bluetooth;
 };
 
 void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
