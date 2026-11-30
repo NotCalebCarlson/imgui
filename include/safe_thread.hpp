@@ -38,17 +38,20 @@ public:
 template <typename S>
 class SafeThread {
 public:
+
     enum ThreadType {
         MASTER,
         CHILD
     };
 
+    std::atomic<bool> running{false};
+
 private:
+
     S& shared_data;
     std::function<void(SafeThread<S>*)> thread_function;
     std::thread thread;
     std::mutex mutex;
-    std::atomic<bool> running{false};
     std::atomic<bool> requesting_stop{false};
     std::mutex thread_id_mutex;
     std::thread::id master_thread;
@@ -119,18 +122,19 @@ public:
         });
     }
 
-    void SoftJoin()
+    bool SoftJoin()
     {
         if (!this->CallingFrom(MASTER))
         {
             std::cout << "[WARN] SafeThread::SoftJoin() can only be called from the thread this object was created in.\n\t(No calling SafeThread::SoftJoin() from child threads.)" << std::endl;
-            return;
         }
         if (!this->running.load() && this->thread.joinable())
         {
             this->thread.join();
             this->requesting_stop.store(false);
+            return true;
         }
+        return false;
     }
 
     void HardJoin()

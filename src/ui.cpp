@@ -1,17 +1,16 @@
 #include "ui.h"
 #include "imgui.h"
-#include <iostream>
-#include <ctime>
-#include <thread>
-#include <chrono>
 #include <windows.h>
 #include "safe_thread.hpp"
+#include "counter.hpp"
+#include "hwinfo/hwinfo.h"
 
 using namespace ImGui;
-using namespace std::chrono_literals;
+
+/*############################################################# Hardware Specs #############################################################*/
 
 struct HardwareSpecs {
-    int counter = 0;
+    Counter counter;
     std::string computer_model;
     std::vector<std::string> processors;
     std::string memory;
@@ -22,54 +21,39 @@ struct HardwareSpecs {
 
 void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 {
-    while (!thread->MasterRequestingStop(20, 50))
-    {
-        {
-            auto data = thread->Lock();
-            data->counter += 1;
-        }
+    auto cpus = hwinfo::cpus();
+    for (const auto& cpu : *cpus) {
+        std::cout << cpu.model << std::endl;
     }
 }
 
 HardwareSpecs hardware_data{};
 SafeThread<HardwareSpecs> thread_hardware_specs(hardware_data, T_RefreshSpecs);
 
-void RenderUI() {
-
-    const ImGuiViewport* viewport = GetMainViewport();
-    SetNextWindowPos(viewport->WorkPos);
-    SetNextWindowSize(viewport->WorkSize);
-
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-
-    ImGuiTableFlags table_flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH;
-
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.FrameRounding = 3.0f;
-    style.FrameBorderSize = 1.0f;
-
-    Begin("Automatic Updates", nullptr, flags);
+void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
 
     SeparatorText("System Hardware Info");
 
-    if (Button("Refresh Hardware Specs"))
-    {
+    if (Button("Refresh Hardware Specs")) {
+        if (!thread_hardware_specs.running.load()) {
+            auto data = thread_hardware_specs.Lock();
+            data->counter.start_counter();
+        }
         thread_hardware_specs.Start();
     }
     thread_hardware_specs.SoftJoin();
+
     SameLine();
     if (Button("Stop Early")) {
         thread_hardware_specs.RequestStop();
-        std::cout << __cplusplus << std::endl;
-        SYSTEM_INFO sysInfo;
-        GetSystemInfo(&sysInfo);
-        std::cout << "Logical Processors: " << sysInfo.dwNumberOfProcessors << "\n";
-        std::cout << "Processor Type:" << sysInfo.dwProcessorType << "\n";
     }
 
-    {
+    if (thread_hardware_specs.running.load()){
         auto data = thread_hardware_specs.Lock();
-        Text("%d", data->counter);
+        std::ostringstream oss;
+        oss << "Running for " << data->counter.update();
+        SameLine();
+        Text(oss.str().c_str());
     }
 
     if (BeginTable("Hardware Specs Table", 2, table_flags))
@@ -106,6 +90,23 @@ void RenderUI() {
 
         EndTable();
     }
+}
+
+/*############################################################# Main Render Function #############################################################*/
+
+void RenderUI() {
+
+    const ImGuiViewport* viewport = GetMainViewport();
+    SetNextWindowPos(viewport->WorkPos);
+    SetNextWindowSize(viewport->WorkSize);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+    ImGuiTableFlags table_flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH;
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.FrameRounding = 3.0f;
+    style.FrameBorderSize = 1.0f;
+    Begin("Automatic Updates", nullptr, flags);
+
+    RenderHardwareSpecs(table_flags);
 
     End();
 }

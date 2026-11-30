@@ -75,7 +75,12 @@ pub fn build(b: *std.Build) void {
         .link_libcpp = true,
     });
 
-    mod.addCSourceFiles(.{ .files = &cpp_sources, .flags = &.{"-std=c++23"} });
+    // Clang writes one compilation database entry per compiled file here.
+    const cdb_dir = b.pathFromRoot(".zig-cache/cdb");
+    mod.addCSourceFiles(.{
+        .files = &cpp_sources,
+        .flags = &.{ "-std=c++23", "-gen-cdb-fragment-path", cdb_dir },
+    });
     for (include_dirs) |dir| mod.addIncludePath(b.path(dir));
     for (system_libs) |lib| mod.linkSystemLibrary(lib, .{});
 
@@ -90,6 +95,18 @@ pub fn build(b: *std.Build) void {
     run.addArtifactArg(exe);
     run.setEnvironmentVariable("WINEDEBUG", "-all");
     b.step("run", "Run the app under Wine").dependOn(&run.step);
+
+    // Join the entries into a JSON array, dropping the per-feature CPU flags
+    // (clangd doesn't need them) and the final comma.
+    const merge =
+    \\{ echo '['; cat .zig-cache/cdb/*.json |
+    \\sed -e 's/"-Xclang", "-target-feature", "-Xclang", "[^"]*", //g' -e '$ s/,$//';
+    \\echo ']'; } > compile_commands.json
+    ;
+    const cdb = b.addSystemCommand(&.{ "sh", "-c", merge });
+    cdb.setCwd(b.path("."));
+    cdb.step.dependOn(&exe.step);
+    b.step("cdb", "Write compile_commands.json for clangd").dependOn(&cdb.step);
 }
 
 /// Generates a header from pci.ids using hwinfo's CMake script.
