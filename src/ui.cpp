@@ -1,44 +1,61 @@
 #include "ui.h"
 #include "imgui.h"
+#include <thread>
 #include <windows.h>
 #include "safe_thread.hpp"
 #include "counter.hpp"
 #include "hwinfo/hwinfo.h"
+#include "log.hpp"
 
 using namespace ImGui;
+using namespace std;
+
+/*############################################################# Log #############################################################*/
+
+Log application_log = Log();
+void RenderLog() {
+    SeparatorText("Activity Log");
+    if(Button("Clear Log"))
+        application_log.clear();
+    PushStyleColor(ImGuiCol_ChildBg, GetStyleColorVec4(ImGuiCol_FrameBg));
+    if (BeginChild("ResizableChild", ImVec2(-FLT_MIN, GetTextLineHeightWithSpacing() * 8), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY))
+        Text("%s", application_log.str().c_str());
+    PopStyleColor();
+    EndChild();
+}
 
 /*############################################################# Hardware Specs #############################################################*/
 
 struct HardwareSpecs {
     Counter counter;
-    std::string computer_model;
-    std::string processor;
-    std::string memory;
-    std::string system_storage;
-    std::string wifi_adapter;
-    std::string bluetooth;
+    string computer_model;
+    vector<string> processor{"..."};
+    string memory;
+    string system_storage;
+    string wifi_adapter;
+    string bluetooth;
 };
 
 void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 {
+    application_log.append("[Hardware] Refreshing specs...\n");
+
     auto cpus = hwinfo::cpus();
     if (!cpus) {
-        std::cout << std::format("hwinfo error: {}", cpus.error()) << std::endl;
-    }
-    for (const auto& cpu : *cpus) {
-        std::ostringstream oss;
-        oss << "Processor: " << cpu.model;
-        {
-            auto data = thread->Lock();
-            data->processor = oss.str();
+        application_log.append("[Error] Couldn't retrieve cpu info\n");
+    } else {
+        vector<string> temp_processors;
+        for (const auto& cpu : *cpus) {
+            temp_processors.push_back(cpu.model);
+            application_log.append(format("[Hardware] Detected cpu: {}\n", cpu.model));
         }
-
-        std::cout << cpu.vendor << std::endl;
-        std::cout << cpu.physical_cores << std::endl;
-        std::cout << cpu.logical_cores << std::endl;
-        if (!cpu.cores.empty())
-            std::cout << "has MHz: " << cpu.cores[0].base_frequency.has_value() << std::endl;
+        auto data = thread->Lock();
+        data->processor.clear();
+        data->processor.append_range(temp_processors);
     }
+    
+    
+    application_log.append("[Hardware] Specs refreshed!\n");
 
 }
 
@@ -59,35 +76,32 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
     thread_hardware_specs.SoftJoin();
 
     SameLine();
-    if (Button("Stop Early")) {
+    if (Button("Stop")) {
         thread_hardware_specs.RequestStop();
     }
 
     if (thread_hardware_specs.running.load()){
         auto data = thread_hardware_specs.Lock();
-        std::ostringstream oss;
+        ostringstream oss;
         oss << "Running for " << data->counter.update();
         SameLine();
-        Text(oss.str().c_str());
+        Text("%s", oss.str().c_str());
     }
     {
         auto data = thread_hardware_specs.Lock();
-        Text(data->processor.c_str());
+        Text("%s", data->processor[0].c_str());
     }
 
     if (BeginTable("Hardware Specs Table", 2, table_flags))
     {
-        TableSetupColumn("Item");
-        TableSetupColumn("Value");
-        TableHeadersRow();
-
         TableNextColumn();
-        Text("Computr Model");
+        Text("Computer Model");
         TableNextColumn();
         Text("Dell Optiplex 7460");
         TableNextColumn();
         Text("Processor");
         TableNextColumn();
+        Text("Intel i7 8th gen");
         Text("Intel i7 8th gen");
         TableNextColumn();
         Text("Memory");
@@ -120,12 +134,13 @@ void RenderUI() {
     SetNextWindowSize(viewport->WorkSize);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
     ImGuiTableFlags table_flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH;
-    ImGuiStyle& style = ImGui::GetStyle();
+    ImGuiStyle& style = GetStyle();
     style.FrameRounding = 3.0f;
     style.FrameBorderSize = 1.0f;
     Begin("Automatic Updates", nullptr, flags);
 
     RenderHardwareSpecs(table_flags);
+    RenderLog();
 
     End();
 }
