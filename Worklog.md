@@ -21,6 +21,7 @@ Github commits ```9556772``` to ```2d1d5f6```:<br>
 [See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/2d1d5f60ddaa2cad9708ed72f34bc8c216f12469)
 
 * Refined UI layout to display hardware specs of the computer.
+* Added an embedded 'Roboto' font to the application.
 * Began roughing out support for multi-threaded operations. <br>
 (Keeping the UI responsive as updates and other tasks are being executed.)
 
@@ -55,3 +56,8 @@ Github commits ```b5564a6``` to ```a050ecd``` <br>
 
 Github commits ```baf13fc``` to ```284c66a``` <br>
 [See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/284c66ac2d18e3caa1cc8d5f44533194b9ab1831)
+
+* Added an application log to the GUI.
+* Implemented detection of CPU model and computer model.
+* Switched GUI color theme to a dark theme.
+* Fixed gitignore to prevent unneccesary file tracking in '.cache/' and '.zig-cache/'
