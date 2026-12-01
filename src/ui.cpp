@@ -27,12 +27,12 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
     }
     for (const auto& cpu : *cpus) {
         std::ostringstream oss;
-        oss << "Processor: " << cpu.vendor;
+        oss << "Processorr: " << cpu.vendor;
         {
             auto data = thread->Lock();
             data->processor = oss.str();
         }
-        
+
         std::cout << cpu.vendor << std::endl;
         std::cout << cpu.physical_cores << std::endl;
         std::cout << cpu.logical_cores << std::endl;
