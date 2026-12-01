@@ -64,7 +64,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         NewFrame();
 
         RenderUI();
-        // ShowDemoWindow();
+        ShowDemoWindow();
 
         Render();
         const float clear_color[4] = { 0.10f, 0.10f, 0.12f, 1.00f };
