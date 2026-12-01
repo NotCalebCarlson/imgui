@@ -32,6 +32,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
             auto data = thread->Lock();
             data->processor = oss.str();
         }
+        
         std::cout << cpu.vendor << std::endl;
         std::cout << cpu.physical_cores << std::endl;
         std::cout << cpu.logical_cores << std::endl;
