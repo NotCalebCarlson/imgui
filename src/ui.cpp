@@ -1,10 +1,11 @@
-#include "ui.h"
+#include <format>
+
+#include "hwinfo/hwinfo.h"
 #include "imgui.h"
-#include <thread>
-#include <windows.h>
+
+#include "ui.h"
 #include "safe_thread.hpp"
 #include "counter.hpp"
-#include "hwinfo/hwinfo.h"
 #include "log.hpp"
 
 using namespace ImGui;
@@ -28,8 +29,8 @@ void RenderLog() {
 
 struct HardwareSpecs {
     Counter counter;
-    string computer_model;
-    vector<string> processor{"..."};
+    string computer_model = "...";
+    vector<string> processors{"..."};
     string memory;
     string system_storage;
     string wifi_adapter;
@@ -65,8 +66,8 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
             application_log.append(format("[Hardware] Processor: {}\n", cpu.model));
         }
         auto data = thread->Lock();
-        data->processor.clear();
-        data->processor.append_range(temp_processors);
+        data->processors.clear();
+        data->processors.append_range(temp_processors);
     }
     
     
@@ -106,31 +107,43 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
     if (BeginTable("Hardware Specs Table", 2, table_flags))
     {   
         auto data = thread_hardware_specs.Lock();
+
         TableNextColumn();
         Text("Computer Model");
         TableNextColumn();
         Text("%s", data->computer_model.c_str());
+
         TableNextColumn();
-        Text("Processor");
+        if (data->processors.size() > 1) {
+            Text("Processors");
+        } else {
+            Text("Processor");
+        }
+        
         TableNextColumn();
-        Text("Intel i7 8th gen");
-        Text("Intel i7 8th gen");
+        for (auto processor : data->processors) {
+            Text("%s", processor.c_str());
+        }
+
         TableNextColumn();
         Text("Memory");
         TableNextColumn();
-        Text("16 GB DDR4");
+        Text("...");
+
         TableNextColumn();
         Text("System Drive");
         TableNextColumn();
-        Text("256 GB NVME SSD");
+        Text("...");
+
         TableNextColumn();
         Text("Wi-Fi Adapter");
         TableNextColumn();
-        Text("Yes");
+        Text("...");
+
         TableNextColumn();
         Text("Bluetooth");
         TableNextColumn();
-        Text("Yes");
+        Text("...");
 
         EndTable();
     }

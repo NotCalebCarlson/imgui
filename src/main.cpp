@@ -7,6 +7,8 @@
 #include <tchar.h>
 #include <wuapi.h>
 
+using namespace ImGui;
+
 static ID3D11Device*            g_pd3dDevice = nullptr;
 static ID3D11DeviceContext*     g_pd3dDeviceContext = nullptr;
 static IDXGISwapChain*          g_pSwapChain = nullptr;
@@ -34,10 +36,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     ::UpdateWindow(hwnd);
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGui::StyleColorsDark();
+    CreateContext();
+    StyleColorsDark();
 
-    ImGuiIO& io = ImGui::GetIO();
+    ImGuiIO& io = GetIO();
     g_FontRegular = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 20.0f);
     g_FontLarge = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 30.0f);
 
@@ -59,17 +61,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
-        ImGui::NewFrame();
+        NewFrame();
 
         RenderUI();
-        ImGui::ShowDemoWindow();
+        // ShowDemoWindow();
 
-
-        ImGui::Render();
+        Render();
         const float clear_color[4] = { 0.10f, 0.10f, 0.12f, 1.00f };
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        ImGui_ImplDX11_RenderDrawData(GetDrawData());
 
         g_pSwapChain->Present(1, 0);
     }
@@ -77,7 +78,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     CleanupUI();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
+    DestroyContext();
 
     CleanupDeviceD3D();
     ::DestroyWindow(hwnd);

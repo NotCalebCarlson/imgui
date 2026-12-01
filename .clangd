@@ -1,0 +1,7 @@
+CompileFlags:
+  Compiler: clang++
+  Remove:
+    - --no-default-config
+    - -fno-rtlib-defaultlib
+    - --serialize-diagnostics
+    - -fno-sanitize=function
