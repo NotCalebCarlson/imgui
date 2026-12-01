@@ -12,7 +12,7 @@ using namespace ImGui;
 struct HardwareSpecs {
     Counter counter;
     std::string computer_model;
-    std::vector<std::string> processors;
+    std::string processor;
     std::string memory;
     std::string system_storage;
     std::string wifi_adapter;
@@ -22,9 +22,23 @@ struct HardwareSpecs {
 void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 {
     auto cpus = hwinfo::cpus();
-    for (const auto& cpu : *cpus) {
-        std::cout << cpu.model << std::endl;
+    if (!cpus) {
+        std::cout << std::format("hwinfo error: {}", cpus.error()) << std::endl;
     }
+    for (const auto& cpu : *cpus) {
+        std::ostringstream oss;
+        oss << "Processor: " << cpu.vendor;
+        {
+            auto data = thread->Lock();
+            data->processor = oss.str();
+        }
+        std::cout << cpu.vendor << std::endl;
+        std::cout << cpu.physical_cores << std::endl;
+        std::cout << cpu.logical_cores << std::endl;
+        if (!cpu.cores.empty())
+            std::cout << "has MHz: " << cpu.cores[0].base_frequency.has_value() << std::endl;
+    }
+
 }
 
 HardwareSpecs hardware_data{};
@@ -54,6 +68,10 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         oss << "Running for " << data->counter.update();
         SameLine();
         Text(oss.str().c_str());
+    }
+    {
+        auto data = thread_hardware_specs.Lock();
+        Text(data->processor.c_str());
     }
 
     if (BeginTable("Hardware Specs Table", 2, table_flags))
