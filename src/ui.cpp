@@ -40,6 +40,21 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 {
     application_log.append("[Hardware] Refreshing specs...\n");
 
+    auto computer = hwinfo::computer();
+    if (!computer) {
+        application_log.append("[Error] Couldn't retrieve cpu info\n");
+    } else {
+        auto model = computer->model;
+        auto data = thread->Lock();
+        if (model.has_value()) {
+            application_log.append(format("[Hardware] Computer Model: {}\n", model.value()));
+            data->computer_model = model.value();
+        } else {
+            application_log.append("[Hardware] [Error] Unable to detect computer model");
+            data->computer_model = "Unknown";
+        }
+    }
+
     auto cpus = hwinfo::cpus();
     if (!cpus) {
         application_log.append("[Error] Couldn't retrieve cpu info\n");
@@ -47,7 +62,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         vector<string> temp_processors;
         for (const auto& cpu : *cpus) {
             temp_processors.push_back(cpu.model);
-            application_log.append(format("[Hardware] Detected cpu: {}\n", cpu.model));
+            application_log.append(format("[Hardware] Processor: {}\n", cpu.model));
         }
         auto data = thread->Lock();
         data->processor.clear();
@@ -55,7 +70,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
     }
     
     
-    application_log.append("[Hardware] Specs refreshed!\n");
+    application_log.append("[Hardware] Specs refreshed\n");
 
 }
 
@@ -87,17 +102,14 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         SameLine();
         Text("%s", oss.str().c_str());
     }
-    {
-        auto data = thread_hardware_specs.Lock();
-        Text("%s", data->processor[0].c_str());
-    }
 
     if (BeginTable("Hardware Specs Table", 2, table_flags))
-    {
+    {   
+        auto data = thread_hardware_specs.Lock();
         TableNextColumn();
         Text("Computer Model");
         TableNextColumn();
-        Text("Dell Optiplex 7460");
+        Text("%s", data->computer_model.c_str());
         TableNextColumn();
         Text("Processor");
         TableNextColumn();
@@ -107,7 +119,6 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         Text("Memory");
         TableNextColumn();
         Text("16 GB DDR4");
-
         TableNextColumn();
         Text("System Drive");
         TableNextColumn();
