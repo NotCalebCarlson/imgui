@@ -100,7 +100,9 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
             if (!disk.model) {
                 application_log.append("[Hardware] [Error] Unable to detect specific drive model\n");
             } else {
-                temp_disks.push_back(*disk.model);
+                ostringstream oss;
+                oss << *disk.model << disk.size.to(hwinfo::Bytes::unit_type::GB);
+                temp_disks.push_back(oss.str());
             }
         }
         data->storage_devices.clear();
