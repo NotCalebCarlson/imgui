@@ -31,10 +31,10 @@ void RenderLog() {
 
 struct HardwareSpecs {
     Counter counter;
-    string computer_model = "...";
-    vector<string> processors{"..."};
+    string computer_model = "";
+    vector<string> processors{""};
     string memory;
-    int memory_module_count = 1;
+    int memory_module_count = 0;
     string system_storage;
     string wifi_adapter;
     string bluetooth;
@@ -155,6 +155,14 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         Text("Memory");
         TableNextColumn();
         Text("%s", data->memory.c_str());
+
+        if (data->memory_module_count != 0) {
+            if (data->memory_module_count == 1) {
+                Text("(1 module detected)");
+            } else {
+                Text("(%d modules detected)", data->memory_module_count);
+            }
+        }
 
         TableNextColumn();
         Text("System Drive");
