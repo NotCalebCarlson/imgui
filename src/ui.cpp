@@ -32,6 +32,7 @@ struct HardwareSpecs {
     string computer_model = "...";
     vector<string> processors{"..."};
     string memory;
+    int memory_module_count = 1;
     string system_storage;
     string wifi_adapter;
     string bluetooth;
@@ -68,6 +69,11 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         auto data = thread->Lock();
         data->processors.clear();
         data->processors.append_range(temp_processors);
+    }
+
+    auto memory = hwinfo::memory();
+    if (!memory) {
+        application_log.append("[Error] Couldn't retrieve memory info\n");
     }
     
     
