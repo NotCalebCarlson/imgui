@@ -101,6 +101,19 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
                 application_log.append("[Hardware] [Error] Unable to detect specific drive model\n");
             } else {
                 ostringstream oss;
+                int points = disk.mount_points.size();
+                if (points == 0) {
+                    oss << "[Unmounted] ";
+                } else {
+                    oss << "[";
+                    int current_point = 1;
+                    for (auto mount : disk.mount_points) {
+                        oss << mount.path;
+                        if (!(current_point == points))
+                            oss << ", ";
+                    }
+                    oss << "] ";
+                }
                 oss << *disk.model << " " << disk.size.to(hwinfo::Bytes::unit_type::GiB) << " GB";
                 temp_disks.push_back(oss.str());
             }
