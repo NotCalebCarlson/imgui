@@ -95,13 +95,16 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         application_log.append("[Hardware] [Error] Unable to detect storage devices\n");
     } else {
         auto data = thread->Lock();
+        vector<string> temp_disks;
         for (auto disk : *storage_devices) {
             if (!disk.model) {
                 application_log.append("[Hardware] [Error] Unable to detect specific drive model\n");
             } else {
-                data->storage_devices.push_back(*disk.model);
+                temp_disks.push_back(*disk.model);
             }
         }
+        data->storage_devices.clear();
+        data->storage_devices.append_range(temp_disks);
     }
     
     
