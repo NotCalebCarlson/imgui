@@ -77,7 +77,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         application_log.append("[Hardware] [Error] Couldn't retrieve memory info\n");
     } else {
         auto data = thread->Lock();
-        data->memory_module_count = 4;//(*memory->modules).size();
+        data->memory_module_count = (*memory->modules).size();
         float total_capacity = 0;
         for (auto module : *memory->modules) {
             if (!module.size) {
