@@ -35,7 +35,7 @@ struct HardwareSpecs {
     vector<string> processors{""};
     string memory;
     int memory_module_count = 0;
-    string system_storage;
+    vector<string> storage_devices{""};
     string wifi_adapter;
     string bluetooth;
 };
@@ -60,8 +60,12 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
     } else {
         vector<string> temp_processors;
         for (const auto& cpu : *cpus) {
-            temp_processors.push_back(cpu.model);
-            application_log.append(format("[Hardware] Processor: {}\n", cpu.model));
+            if (cpu.model.length() == 0) {
+                application_log.append("[Hardware] [Error] Couldn't load specific model name of cpu\n");
+            } else {
+                temp_processors.push_back(cpu.model);
+                application_log.append(format("[Hardware] Processor: {}\n", cpu.model));
+            }
         }
         auto data = thread->Lock();
         data->processors.clear();
@@ -83,6 +87,21 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
             }
         }
         data->memory = format("{:.1f}GiB", total_capacity);
+        application_log.append(format("[Hardware] Memory: {}", data->memory));
+    }
+
+    auto storage_devices = hwinfo::disks();
+    if (!storage_devices) {
+        application_log.append("[Hardware] [Error] Unable to detect storage devices\n");
+    } else {
+        auto data = thread->Lock();
+        for (auto disk : *storage_devices) {
+            if (!disk.model) {
+                application_log.append("[Hardware] [Error] Unable to detect specific drive model\n");
+            } else {
+                data->storage_devices.push_back(*disk.model);
+            }
+        }
     }
     
     
@@ -154,9 +173,15 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         }
 
         TableNextColumn();
-        Text("System Drive");
+        if (data->storage_devices.size() <= 1) {
+            Text("System Drive");
+        } else {
+            Text("System Drives");
+        }
         TableNextColumn();
-        Text("...");
+        for (auto drive : data->storage_devices) {
+            Text("%s", drive.c_str());
+        }
 
         TableNextColumn();
         Text("Wi-Fi Adapter");
