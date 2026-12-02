@@ -86,7 +86,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
                 total_capacity += module.size.value().to(hwinfo::Bytes::unit_type::GiB);
             }
         }
-        data->memory = format("{:.1f}GiB", total_capacity);
+        data->memory = format("{:.1f} GB", total_capacity);
         application_log.append(format("[Hardware] Memory: {}", data->memory));
     }
 
@@ -101,7 +101,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
                 application_log.append("[Hardware] [Error] Unable to detect specific drive model\n");
             } else {
                 ostringstream oss;
-                oss << *disk.model << disk.size.to(hwinfo::Bytes::unit_type::GB);
+                oss << *disk.model << " " << disk.size.to(hwinfo::Bytes::unit_type::GiB) << " GB";
                 temp_disks.push_back(oss.str());
             }
         }
