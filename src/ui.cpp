@@ -45,18 +45,13 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
     application_log.append("[Hardware] Refreshing specs...\n");
 
     auto computer = hwinfo::computer();
-    if (!computer) {
+    if (!computer || !computer->model) {
         application_log.append("[Hardware] [Error] Couldn't retrieve computer model\n");
     } else {
         auto model = computer->model;
         auto data = thread->Lock();
-        if (model.has_value()) {
-            application_log.append(format("[Hardware] Computer Model: {}\n", model.value()));
-            data->computer_model = model.value();
-        } else {
-            application_log.append("[Hardware] [Error] Unable to detect computer model");
-            data->computer_model = "Unknown";
-        }
+        application_log.append(format("[Hardware] Computer Model: {}\n", *model));
+        data->computer_model = *model;
     }
 
     auto cpus = hwinfo::cpus();
@@ -73,27 +68,21 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         data->processors.append_range(temp_processors);
     }
 
-    auto result_memory = hwinfo::memory();
-    if (!result_memory) {
+    auto memory = hwinfo::memory();
+    if (!memory || !memory->modules) {
         application_log.append("[Hardware] [Error] Couldn't retrieve memory info\n");
     } else {
-        auto memory = result_memory.value();
         auto data = thread->Lock();
-        if (memory.modules.has_value()) {
-            data->memory_module_count = memory.modules.value().size();
-            float total_capacity = 0;
-            for (auto module : memory.modules.value()) {
-                if (module.size.has_value()) {
-                    total_capacity += module.size.value().to(hwinfo::Bytes::unit_type::GiB);
-                } else {
-                    application_log.append("[Hardware] [Error] Couldn't detect individual memory module sizes\n");
-                }
+        data->memory_module_count = (*memory->modules).size();
+        float total_capacity = 0;
+        for (auto module : *memory->modules) {
+            if (!module.size) {
+                application_log.append("[Hardware] [Error] Couldn't detect individual memory module sizes\n");
+            } else {
+                total_capacity += module.size.value().to(hwinfo::Bytes::unit_type::GiB);
             }
-            data->memory = format("{:.1f}GiB", total_capacity);
-        } else {
-            application_log.append("[Hardware] [Error] Couldn't detect individual memory modules\n");
         }
-        
+        data->memory = format("{:.1f}GiB", total_capacity);
     }
     
     
