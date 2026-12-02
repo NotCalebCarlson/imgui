@@ -56,9 +56,9 @@ const include_dirs = [_][]const u8{
 };
 
 const system_libs = [_][]const u8{
-    "d3d11",    "dxgi",     "d3dcompiler_47", "gdi32",   "imm32",
-    "user32",   "kernel32", "shell32",        "dwmapi",  "wbemuuid",
-    "ole32",    "oleaut32", "iphlpapi",       "ws2_32",  "pdh",
+    "d3d11",    "dxgi",     "d3dcompiler_47", "gdi32",  "imm32",
+    "user32",   "kernel32", "shell32",        "dwmapi", "wbemuuid",
+    "ole32",    "oleaut32", "iphlpapi",       "ws2_32", "pdh",
     "powrprof", "propsys",
 };
 
@@ -100,12 +100,12 @@ pub fn build(b: *std.Build) void {
     run.step.dependOn(&copy.step);
     b.step("run", "Run the app under Wine").dependOn(&run.step);
 
-    // Join the entries into a JSON array, dropping the per-feature CPU flags
-    // (clangd doesn't need them) and the final comma.
+    // Merge cached fragments, dropping stale entries and per-feature CPU flags
+    // and making project-root paths relative for clangd.
     const merge =
-    \\{ echo '['; cat .zig-cache/cdb/*.json |
-    \\sed -e 's/"-Xclang", "-target-feature", "-Xclang", "[^"]*", //g' -e '$ s/,$//';
-    \\echo ']'; } > compile_commands.json
+        \\cat .zig-cache/cdb/*.json |
+        \\sed -e 's/"-Xclang", "-target-feature", "-Xclang", "[^"]*", //g' -e "s|$(pwd)/|./|g" |
+        \\awk 'match($0, /"file": "[^"]+"/) { file = substr($0, RSTART + 9, RLENGTH - 10); if (seen[file]++) next; sub(/,$/, ""); entries[++count] = $0 } END { print "["; for (i = 1; i <= count; i++) printf "%s%s\n", entries[i], (i < count ? "," : ""); print "]" }' > compile_commands.json
     ;
     const cdb = b.addSystemCommand(&.{ "sh", "-c", merge });
     cdb.setCwd(b.path("."));
