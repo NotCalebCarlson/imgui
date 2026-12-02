@@ -89,7 +89,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
                     application_log.append("[Hardware] [Error] Couldn't detect individual memory module sizes\n");
                 }
             }
-            data->memory = format("{:1}GiB", total_capacity);
+            data->memory = format("{:.1}GiB", total_capacity);
         } else {
             application_log.append("[Hardware] [Error] Couldn't detect individual memory modules\n");
         }
