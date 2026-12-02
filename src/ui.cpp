@@ -109,9 +109,9 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
                     int current_point = 1;
                     for (auto mount : disk.mount_points) {
                         oss << mount.path;
-                        current_point ++;
                         if (!(current_point == points))
                             oss << ", ";
+                        current_point ++;
                     }
                     oss << "] ";
                 }
