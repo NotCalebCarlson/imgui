@@ -1,4 +1,6 @@
 #include <format>
+#include <minwindef.h>
+#include <winnt.h>
 
 #include "hwinfo/hwinfo.h"
 #include "imgui.h"
@@ -44,7 +46,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 
     auto computer = hwinfo::computer();
     if (!computer) {
-        application_log.append("[Error] Couldn't retrieve cpu info\n");
+        application_log.append("[Hardware] [Error] Couldn't retrieve computer model\n");
     } else {
         auto model = computer->model;
         auto data = thread->Lock();
@@ -59,7 +61,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 
     auto cpus = hwinfo::cpus();
     if (!cpus) {
-        application_log.append("[Error] Couldn't retrieve cpu info\n");
+        application_log.append("[Hardware] [Error] Couldn't retrieve cpu info\n");
     } else {
         vector<string> temp_processors;
         for (const auto& cpu : *cpus) {
@@ -71,9 +73,27 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         data->processors.append_range(temp_processors);
     }
 
-    auto memory = hwinfo::memory();
-    if (!memory) {
-        application_log.append("[Error] Couldn't retrieve memory info\n");
+    auto result_memory = hwinfo::memory();
+    if (!result_memory) {
+        application_log.append("[Hardware] [Error] Couldn't retrieve memory info\n");
+    } else {
+        auto memory = result_memory.value();
+        auto data = thread->Lock();
+        if (memory.modules.has_value()) {
+            data->memory_module_count = memory.modules.value().size();
+            float total_capacity = 0;
+            for (auto module : memory.modules.value()) {
+                if (module.size.has_value()) {
+                    total_capacity += module.size.value().to(hwinfo::Bytes::unit_type::GiB);
+                } else {
+                    application_log.append("[Hardware] [Error] Couldn't detect individual memory module sizes\n");
+                }
+            }
+            data->memory = format("{:1}GiB", total_capacity);
+        } else {
+            application_log.append("[Hardware] [Error] Couldn't detect individual memory modules\n");
+        }
+        
     }
     
     
@@ -134,7 +154,7 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         TableNextColumn();
         Text("Memory");
         TableNextColumn();
-        Text("...");
+        Text("%s", data->memory.c_str());
 
         TableNextColumn();
         Text("System Drive");
