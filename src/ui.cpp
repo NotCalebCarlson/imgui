@@ -35,7 +35,7 @@ struct HardwareSpecs {
     vector<string> processors{""};
     string memory;
     int memory_module_count = 0;
-    vector<string> storage_devices{""};
+    vector<string> storage_devices{};
     string wifi_adapter;
     string bluetooth;
 };
@@ -77,7 +77,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         application_log.append("[Hardware] [Error] Couldn't retrieve memory info\n");
     } else {
         auto data = thread->Lock();
-        data->memory_module_count = (*memory->modules).size();
+        data->memory_module_count = 4;//(*memory->modules).size();
         float total_capacity = 0;
         for (auto module : *memory->modules) {
             if (!module.size) {
@@ -87,7 +87,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
             }
         }
         data->memory = format("{:.1f} GB", total_capacity);
-        application_log.append(format("[Hardware] Memory: {}", data->memory));
+        application_log.append(format("[Hardware] Memory: {}\n", data->memory));
     }
 
     auto storage_devices = hwinfo::disks();
@@ -165,23 +165,21 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         }
 
         TableNextColumn();
-        Text("Memory");
+        if (data->memory_module_count == 0) {
+            Text("Memory");
+        } else {
+            Text("%s", format("Memory ({})", data->memory_module_count).c_str());
+        }
         TableNextColumn();
         Text("%s", data->memory.c_str());
 
-        if (data->memory_module_count != 0) {
-            if (data->memory_module_count == 1) {
-                Text("(1 module detected)");
-            } else {
-                Text("(%d modules detected)", data->memory_module_count);
-            }
-        }
-
         TableNextColumn();
-        if (data->storage_devices.size() <= 1) {
+        if (data->storage_devices.size() == 0) {
             Text("System Drive");
+        } else if (data->storage_devices.size() == 1) {
+            Text("%s", format("System Drive ({})", data->storage_devices.size()).c_str());
         } else {
-            Text("System Drives");
+            Text("%s", format("System Drives ({})", data->storage_devices.size()).c_str());
         }
         TableNextColumn();
         for (auto drive : data->storage_devices) {
