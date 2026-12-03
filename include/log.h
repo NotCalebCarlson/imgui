@@ -18,6 +18,7 @@ class Log {
     std::string str() const;
     void append(const std::string &message);
     void clear();
+    bool enable_console_output();
 };
 
 extern Log application_log;

@@ -4,9 +4,15 @@
 #include "ui.h"
 #include "roboto_font.h"
 #include <d3d11.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
 #include <shellapi.h>
 #include <tchar.h>
 #include <string_view>
+
+#include "log.h"
 
 using namespace ImGui;
 
@@ -20,6 +26,64 @@ void CleanupDeviceD3D();
 void CreateRenderTarget();
 void CleanupRenderTarget();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+void WriteCrashOutput(const char *message) {
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (output == nullptr || output == INVALID_HANDLE_VALUE) {
+        OutputDebugStringA(message);
+        return;
+    }
+
+    DWORD written = 0;
+    WriteConsoleA(output, message, static_cast<DWORD>(std::strlen(message)), &written, nullptr);
+}
+
+void WaitForCrashAcknowledgement() {
+    WriteCrashOutput("\nThe application has crashed. Press Enter to close this window.\n");
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    if (input == nullptr || input == INVALID_HANDLE_VALUE)
+        return;
+
+    char buffer[8];
+    DWORD read = 0;
+    ReadConsoleA(input, buffer, sizeof(buffer), &read, nullptr);
+}
+
+LONG WINAPI HandleUnhandledException(EXCEPTION_POINTERS *exception_info) {
+    if (exception_info != nullptr && exception_info->ExceptionRecord != nullptr) {
+        const auto *record = exception_info->ExceptionRecord;
+        char message[128];
+        std::snprintf(message, sizeof(message),
+                      "Unhandled Windows exception 0x%08lX at address %p.\n",
+                      static_cast<unsigned long>(record->ExceptionCode),
+                      record->ExceptionAddress);
+        WriteCrashOutput(message);
+    } else {
+        WriteCrashOutput("Unhandled Windows exception (no exception details).\n");
+    }
+    WaitForCrashAcknowledgement();
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+[[noreturn]] void HandleTerminate() {
+    WriteCrashOutput("The C++ runtime is terminating the application.\n");
+    const std::exception_ptr exception = std::current_exception();
+    if (exception != nullptr) {
+        try {
+            std::rethrow_exception(exception);
+        } catch (const std::exception &error) {
+            char message[512];
+            const char *description = error.what();
+            std::snprintf(message, sizeof(message), "Unhandled exception: %s\n",
+                          description != nullptr ? description : "(no details)");
+            WriteCrashOutput(message);
+        } catch (...) {
+            WriteCrashOutput("Unhandled non-standard C++ exception.\n");
+        }
+    }
+    WaitForCrashAcknowledgement();
+    std::_Exit(EXIT_FAILURE);
+}
 
 enum class ArgumentParseResult { success, help, error };
 
@@ -66,6 +130,15 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
+    if (!application_log.enable_console_output()) {
+        MessageBoxW(nullptr, L"Could not initialize diagnostic console output.",
+                    L"Driver Installer", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    SetUnhandledExceptionFilter(HandleUnhandledException);
+    std::set_terminate(HandleTerminate);
+    application_log.append("[Startup] Diagnostic console initialized.\n");
+
     StartupOptions startup_options;
     const ArgumentParseResult argument_result = ParseCommandLine(startup_options);
     if (argument_result != ArgumentParseResult::success)
