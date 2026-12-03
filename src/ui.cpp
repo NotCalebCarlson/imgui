@@ -1,8 +1,11 @@
 #include <format>
 #include <minwindef.h>
 #include <winnt.h>
+#include <windows.h>
+#include <wlanapi.h>
 
 #include "hwinfo/hwinfo.h"
+#include "hwinfo/network.h"
 #include "imgui.h"
 
 #include "ui.h"
@@ -12,6 +15,7 @@
 
 using namespace ImGui;
 using namespace std;
+
 
 /*############################################################# Log #############################################################*/
 
@@ -37,7 +41,9 @@ struct HardwareSpecs {
     int memory_module_count = 0;
     vector<string> storage_devices{};
     string wifi_adapter;
+    bool searched_for_wifi_adapter = false;
     string bluetooth;
+    bool searched_for_bluetooth = false;
 };
 
 void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
@@ -46,7 +52,7 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 
     auto computer = hwinfo::computer();
     if (!computer || !computer->model) {
-        application_log.append("[Hardware] [Error] Couldn't retrieve computer model\n");
+        application_log.append("[Hardware] [Info] Computer model information unavailable\n");
     } else {
         auto model = computer->model;
         auto data = thread->Lock();
@@ -56,12 +62,12 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 
     auto cpus = hwinfo::cpus();
     if (!cpus) {
-        application_log.append("[Hardware] [Error] Couldn't retrieve cpu info\n");
+        application_log.append("[Hardware] [Info] Processor information unavailable\n");
     } else {
         vector<string> temp_processors;
         for (const auto& cpu : *cpus) {
             if (cpu.model.length() == 0) {
-                application_log.append("[Hardware] [Error] Couldn't load specific model name of cpu\n");
+                application_log.append("[Hardware] [Info] Processor model name unavailable\n");
             } else {
                 temp_processors.push_back(cpu.model);
                 application_log.append(format("[Hardware] Processor: {}\n", cpu.model));
@@ -74,14 +80,14 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 
     auto memory = hwinfo::memory();
     if (!memory || !memory->modules) {
-        application_log.append("[Hardware] [Error] Couldn't retrieve memory info\n");
+        application_log.append("[Hardware] [Info] Memory information unavailable\n");
     } else {
         auto data = thread->Lock();
         data->memory_module_count = (*memory->modules).size();
         float total_capacity = 0;
         for (auto module : *memory->modules) {
             if (!module.size) {
-                application_log.append("[Hardware] [Error] Couldn't detect individual memory module sizes\n");
+                application_log.append("[Hardware] [Info] Memory module size unavailable\n");
             } else {
                 total_capacity += module.size.value().to(hwinfo::Bytes::unit_type::GiB);
             }
@@ -92,13 +98,13 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
 
     auto storage_devices = hwinfo::disks();
     if (!storage_devices) {
-        application_log.append("[Hardware] [Error] Unable to detect storage devices\n");
+        application_log.append("[Hardware] [Info] Storage device information unavailable\n");
     } else {
         auto data = thread->Lock();
         vector<string> temp_disks;
         for (auto disk : *storage_devices) {
             if (!disk.model) {
-                application_log.append("[Hardware] [Error] Unable to detect specific drive model\n");
+                application_log.append("[Hardware] [Info] Storage device model unavailable\n");
             } else {
                 ostringstream oss;
                 int points = disk.mount_points.size();
@@ -117,13 +123,59 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
                 }
                 oss << *disk.model << " " << disk.size.to(hwinfo::Bytes::unit_type::GiB) << " GB";
                 temp_disks.push_back(oss.str());
+                application_log.append(format("[Hardware] Storage: {}\n", oss.str()));
             }
         }
         data->storage_devices.clear();
         data->storage_devices.append_range(temp_disks);
     }
+
+
+    {
+        auto data = thread->Lock();
+        data->wifi_adapter = "Checking...";
+        data->searched_for_wifi_adapter = false;
+    }
+
+    HANDLE hClient = nullptr;
+    DWORD dwMaxClient = 2;
+    DWORD dwCurVersion = 0;
+    const DWORD open_status = WlanOpenHandle(dwMaxClient, nullptr, &dwCurVersion, &hClient);
+    if (open_status != ERROR_SUCCESS) {
+        auto data = thread->Lock();
+        data->wifi_adapter = "Unable to check";
+        data->searched_for_wifi_adapter = true;
+        application_log.append(format(
+            "[Hardware] [Warning] Could not open a WLAN client handle (error code {})\n",
+            open_status));
+    } else {
+        PWLAN_INTERFACE_INFO_LIST pIfList = nullptr;
+        const DWORD enum_status = WlanEnumInterfaces(hClient, nullptr, &pIfList);
+        auto data = thread->Lock();
+        data->searched_for_wifi_adapter = true;
+        if (enum_status != ERROR_SUCCESS) {
+            data->wifi_adapter = "Unable to check";
+            application_log.append(format(
+                "[Hardware] [Warning] Could not enumerate WLAN interfaces (error code {})\n",
+                enum_status));
+        } else if (pIfList == nullptr) {
+            data->wifi_adapter = "Unable to check";
+            application_log.append(
+                "[Hardware] [Warning] WLAN interface enumeration returned no interface list\n");
+        } else if (pIfList->dwNumberOfItems == 0) {
+            data->wifi_adapter = "No";
+            application_log.append("[Hardware] No WLAN interfaces were enumerated\n");
+        } else {
+            data->wifi_adapter = "Yes";
+            application_log.append(format(
+                "[Hardware] Enumerated {} WLAN interface(s)\n",
+                pIfList->dwNumberOfItems));
+        }
+        if (pIfList != nullptr) WlanFreeMemory(pIfList);
+        WlanCloseHandle(hClient, nullptr);
+    }
     
-    
+
     application_log.append("[Hardware] Specs refreshed\n");
 
 }
@@ -203,7 +255,11 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         TableNextColumn();
         Text("Wi-Fi Adapter");
         TableNextColumn();
-        Text("...");
+        if (data->searched_for_wifi_adapter) {
+            Text("%s", data->wifi_adapter.c_str());
+        } else {
+            Text("");
+        }
 
         TableNextColumn();
         Text("Bluetooth");
