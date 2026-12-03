@@ -210,8 +210,8 @@ void RenderWindowsAndDriverUpdates() {
       if (BeginTable("UpdateProgress", 2,
                      ImGuiTableFlags_SizingStretchProp |
                          ImGuiTableFlags_BordersInnerV)) {
-        TableSetupColumn("Update", ImGuiTableColumnFlags_WidthFixed, 300.0f);
         TableSetupColumn("Download", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        TableSetupColumn("Update", ImGuiTableColumnFlags_WidthFixed, 300.0f);
         for (std::size_t index = 0; index < update_state.updates.size();
              ++index) {
           const int progress = index < update_state.download_progress.size()
@@ -219,16 +219,25 @@ void RenderWindowsAndDriverUpdates() {
                                    : 0;
           TableNextRow();
           TableNextColumn();
-          TextUnformatted(update_state.updates[index].c_str());
-          TableNextColumn();
           PushID(static_cast<int>(index));
-          const std::string label =
-              update_state.operation == UpdateTaskState::downloading
-                  ? std::format("{}%", progress)
-                  : (progress == 100 ? "Downloaded" : "Not started");
-          ProgressBar(static_cast<float>(progress) / 100.0f,
-                      ImVec2(-FLT_MIN, 0), label.c_str());
+          const bool waiting_for_progress =
+              update_state.operation == UpdateTaskState::downloading &&
+              progress == 0;
+          const std::string label = waiting_for_progress
+                                        ? "Waiting..."
+                                        : (update_state.operation ==
+                                                   UpdateTaskState::downloading
+                                               ? std::format("{}%", progress)
+                                               : (progress == 100
+                                                      ? "Downloaded"
+                                                      : "Not started"));
+          const float fraction = waiting_for_progress
+                                     ? -1.0f * static_cast<float>(GetTime())
+                                     : static_cast<float>(progress) / 100.0f;
+          ProgressBar(fraction, ImVec2(-FLT_MIN, 0), label.c_str());
           PopID();
+          TableNextColumn();
+          TextUnformatted(update_state.updates[index].c_str());
         }
         EndTable();
       }
@@ -269,7 +278,6 @@ void RenderUI() {
     ImGuiTableFlags table_flags =
         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH | ImGuiTableFlags_SizingFixedFit;
     ImGuiStyle &style = GetStyle();
-    style.WindowPadding.x = 20.0f;
     style.WindowBorderSize = 0.0f;
     style.FrameRounding = 3.0f;
     style.FrameBorderSize = 1.0f;
