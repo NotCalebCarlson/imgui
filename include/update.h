@@ -43,6 +43,7 @@ public:
   void check_for_updates(bool install_when_found = false);
   void install_all_updates();
   void cancel();
+  void set_fake_mode(bool enabled);
   UpdateSnapshot snapshot() const;
   std::string elapsed() const;
 };

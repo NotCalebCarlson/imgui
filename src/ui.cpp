@@ -17,8 +17,32 @@ ImFont *g_FontRegular = nullptr;
 ImFont *g_FontLarge = nullptr;
 HardwareMonitor hardware_monitor;
 UpdateManager update_manager;
+bool fake_mode = false;
+
+HardwareSpecs SimulatedHardwareSpecs() {
+  HardwareSpecs specs;
+  specs.computer_model = "Contoso Virtual Workstation";
+  specs.processors = {"Intel(R) Core(TM) i7-12700K CPU @ 3.60GHz"};
+  specs.memory = "32.0 GB";
+  specs.memory_module_count = 2;
+  specs.storage_devices = {"[C:\\] NVMe Virtual Disk 1024.0 GB"};
+  specs.wifi_adapter = "Yes";
+  specs.searched_for_wifi_adapter = true;
+  specs.bluetooth = "Yes";
+  specs.searched_for_bluetooth = true;
+  return specs;
+}
 
 void StartAutomaticTasks(const StartupOptions &options) {
+  fake_mode = options.fake_mode;
+  update_manager.set_fake_mode(fake_mode);
+  if (fake_mode) {
+    application_log.append(
+        "[Startup] Fake mode enabled; showing simulated hardware and updates.\n");
+    update_manager.check_for_updates(options.auto_update_download_install);
+    return;
+  }
+
   application_log.append("[Startup] Starting hardware detection.\n");
   hardware_monitor.start();
 
@@ -53,20 +77,24 @@ void RenderLog() {
 
 /*#### Hardware Specs ####*/
 
-void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
+void RenderHardwareSpecs(ImGuiTableFlags table_flags, bool use_fake_data) {
 
     Dummy(ImVec2(0, GetTextLineHeightWithSpacing() * 0.5f));
     SeparatorText("System Hardware Info");
 
+    BeginDisabled(use_fake_data);
     if (Button("Refresh Hardware Specs")) {
         hardware_monitor.start();
     }
+    EndDisabled();
     hardware_monitor.soft_join();
 
     SameLine();
+    BeginDisabled(use_fake_data);
     if (Button("Stop")) {
         hardware_monitor.request_stop();
     }
+    EndDisabled();
 
     if (hardware_monitor.is_running()) {
         SameLine();
@@ -74,7 +102,8 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
     }
 
     if (BeginTable("Hardware Specs Table", 2, table_flags)) {
-        const HardwareSpecs data = hardware_monitor.snapshot();
+        const HardwareSpecs data =
+            use_fake_data ? SimulatedHardwareSpecs() : hardware_monitor.snapshot();
 
         TableNextColumn();
         Text("Computer Model");
@@ -210,8 +239,8 @@ void RenderWindowsAndDriverUpdates() {
       if (BeginTable("UpdateProgress", 2,
                      ImGuiTableFlags_SizingStretchProp |
                          ImGuiTableFlags_BordersInnerV)) {
-        TableSetupColumn("Download", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        TableSetupColumn("Update", ImGuiTableColumnFlags_WidthFixed, 300.0f);
+        TableSetupColumn("Download", ImGuiTableColumnFlags_WidthFixed, 200.0f);
+        TableSetupColumn("Update", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         for (std::size_t index = 0; index < update_state.updates.size();
              ++index) {
           const int progress = index < update_state.download_progress.size()
@@ -283,7 +312,12 @@ void RenderUI() {
     style.FrameBorderSize = 1.0f;
     Begin("Automatic Updates", nullptr, flags);
 
-    RenderHardwareSpecs(table_flags);
+    if (fake_mode) {
+        TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                    "SIMULATION MODE - sample data only; no real updates are applied.");
+    }
+
+    RenderHardwareSpecs(table_flags, fake_mode);
     RenderWindowsAndDriverUpdates();
     RenderLog();
 

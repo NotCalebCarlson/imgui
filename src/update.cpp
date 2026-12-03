@@ -2,6 +2,7 @@
 #include <wuapi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <format>
 #include <mutex>
@@ -203,8 +204,14 @@ public:
         snapshot.message = "Cancellation requested...";
       }
     }
+    condition.notify_one();
     if (!operation.empty())
       log_event(std::format("Cancellation requested while {}.", operation));
+  }
+
+  void set_fake_mode(bool enabled) {
+    std::lock_guard lock(mutex);
+    fake_mode = enabled;
   }
 
   UpdateSnapshot snapshot_copy() const {
@@ -234,6 +241,13 @@ private:
   bool is_stopping() const {
     std::lock_guard lock(mutex);
     return stopping;
+  }
+
+  bool wait_for_fake_step() {
+    std::unique_lock lock(mutex);
+    condition.wait_for(lock, std::chrono::milliseconds(100),
+                       [this] { return stopping || cancel_requested; });
+    return !stopping && !cancel_requested;
   }
 
   static void log_event(const std::string &message) {
@@ -390,6 +404,7 @@ private:
   void run() {
     while (true) {
       Command next;
+      bool use_fake_mode = false;
       {
         std::unique_lock lock(mutex);
         condition.wait(lock,
@@ -398,15 +413,22 @@ private:
           break;
         next = command;
         command = Command::none;
+        use_fake_mode = fake_mode;
       }
 
-      if (!session && !initialize_com())
-        continue;
+      if (use_fake_mode) {
+        if (next == Command::check)
+          simulate_search();
+        else if (next == Command::install)
+          simulate_download_and_install();
+      } else {
+        if (!session && !initialize_com())
+          continue;
 
-      if (next == Command::check) {
-        search_updates();
-      } else if (next == Command::install) {
-        download_and_install();
+        if (next == Command::check)
+          search_updates();
+        else if (next == Command::install)
+          download_and_install();
       }
 
       if (is_stopping())
@@ -417,6 +439,90 @@ private:
     session.reset();
     if (com_initialized)
       CoUninitialize();
+  }
+
+  void simulate_search() {
+    log_event("Starting simulated update search.");
+    for (int step = 1; step <= 8; ++step) {
+      if (!wait_for_fake_step()) {
+        set_status(UpdateTaskState::cancelled, "Update search cancelled.");
+        log_event("Simulated update search cancelled.");
+        return;
+      }
+      set_progress("Searching for updates...", step * 12);
+    }
+
+    std::vector<std::string> titles{
+        "2026-10 Cumulative Update for Windows 11 (KB5034123)",
+        "Security Intelligence Update for Microsoft Defender Antivirus",
+        "Intel Corporation - Display - 31.0.101.5590",
+        "Realtek Semiconductor Corp. - Net - 10.70.101.2024"};
+    std::vector<UpdateSnapshot::Eula> eulas;
+    set_updates(std::move(titles));
+    set_accepted_eulas(std::move(eulas));
+    finish_search(4);
+  }
+
+  void simulate_download_and_install() {
+    std::vector<std::string> titles;
+    {
+      std::lock_guard lock(mutex);
+      titles = snapshot.updates;
+    }
+    if (titles.empty()) {
+      set_status(UpdateTaskState::failed,
+                 "No simulated update results are available.");
+      return;
+    }
+
+    std::vector<UpdateSnapshot::Eula> eulas;
+    eulas.reserve(titles.size());
+    log_event(std::format("Accepting simulated licenses for {} update(s).",
+                          titles.size()));
+    for (const std::string &title : titles) {
+      log_event(std::format("Preparing simulated update: {}", title));
+      log_event(std::format("Simulated license agreement accepted: {}", title));
+      eulas.push_back(
+          {title, "Sample license text for fake mode. No real license was "
+                  "accepted."});
+    }
+    set_accepted_eulas(std::move(eulas));
+
+    log_event(std::format("Starting simulated download of {} update(s).",
+                          titles.size()));
+    for (std::size_t index = 0; index < titles.size(); ++index) {
+      for (int percent = 10; percent <= 100; percent += 10) {
+        if (!wait_for_fake_step()) {
+          set_status(UpdateTaskState::cancelled,
+                     "Simulated update download cancelled.");
+          log_event("Simulated update download cancelled.");
+          return;
+        }
+        set_download_progress(static_cast<LONG>(index), percent);
+        const int overall = static_cast<int>(
+            (index * 100 + static_cast<std::size_t>(percent)) / titles.size());
+        set_progress("Downloading updates...", overall);
+      }
+    }
+    complete_download_progress();
+    log_event("Simulated updates downloaded successfully.");
+
+    set_status(UpdateTaskState::installing, "Installing updates...", 0);
+    log_event(std::format("Starting simulated installation of {} update(s).",
+                          titles.size()));
+    for (int progress = 10; progress <= 100; progress += 10) {
+      if (!wait_for_fake_step()) {
+        set_status(UpdateTaskState::cancelled,
+                   "Simulated update installation cancelled.");
+        log_event("Simulated update installation cancelled.");
+        return;
+      }
+      set_progress("Installing updates...", progress);
+    }
+
+    set_status(UpdateTaskState::completed,
+               "Simulated updates installed successfully.", 100);
+    log_event("Simulated updates installed successfully.");
   }
 
   void search_updates() {
@@ -876,6 +982,7 @@ private:
   std::thread worker;
   bool stopping = false;
   bool cancel_requested = false;
+  bool fake_mode = false;
   bool com_initialized = false;
   bool auto_install_after_search = false;
   Command command = Command::none;
@@ -896,6 +1003,8 @@ void UpdateManager::check_for_updates(bool install_when_found) {
 void UpdateManager::install_all_updates() { impl->install_all_updates(); }
 
 void UpdateManager::cancel() { impl->cancel(); }
+
+void UpdateManager::set_fake_mode(bool enabled) { impl->set_fake_mode(enabled); }
 
 UpdateSnapshot UpdateManager::snapshot() const { return impl->snapshot_copy(); }
 

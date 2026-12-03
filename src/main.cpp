@@ -101,6 +101,8 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
     const std::wstring_view argument(arguments[index]);
     if (argument == L"--auto-update-download-install") {
       options.auto_update_download_install = true;
+    } else if (argument == L"--fake") {
+      options.fake_mode = true;
     } else if (argument == L"--help" || argument == L"-h") {
       result = ArgumentParseResult::help;
       break;
@@ -122,6 +124,9 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         L"  --auto-update-download-install\n"
         L"      Check for updates and automatically download and install "
         L"them.\n"
+        L"  --fake\n"
+        L"      Use simulated hardware and updates; no real checks or "
+        L"installations are performed.\n"
         L"  --help, -h\n"
         L"      Show this help.",
         L"Driver Installer", MB_OK | MB_ICONINFORMATION);
