@@ -1,0 +1,41 @@
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+enum class UpdateTaskState {
+  idle,
+  searching,
+  ready,
+  downloading,
+  installing,
+  completed,
+  cancelled,
+  failed,
+};
+
+struct UpdateSnapshot {
+  UpdateTaskState operation = UpdateTaskState::idle;
+  std::string message;
+  int progress = 0;
+  std::vector<std::string> updates;
+};
+
+class UpdateManager {
+private:
+  class Impl;
+  std::unique_ptr<Impl> impl;
+
+public:
+  UpdateManager();
+  ~UpdateManager();
+
+  UpdateManager(const UpdateManager &) = delete;
+  UpdateManager &operator=(const UpdateManager &) = delete;
+
+  void check_for_updates();
+  void install_all_updates();
+  void cancel();
+  UpdateSnapshot snapshot() const;
+};

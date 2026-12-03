@@ -1,8 +1,8 @@
 #pragma once
 #include "imgui.h"
 
-inline ImFont* g_FontRegular = nullptr;
-inline ImFont* g_FontLarge = nullptr;
+extern ImFont *g_FontRegular;
+extern ImFont *g_FontLarge;
 
 void RenderUI();
 void CleanupUI();

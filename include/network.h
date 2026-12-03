@@ -1,10 +1,16 @@
 #pragma once
 
+enum class WifiDetectionResult {
+    interfaces_found,
+    none_found,
+    unavailable,
+};
+
 enum class BluetoothDetectionResult {
     found,
     none_found,
     unavailable,
 };
 
-bool EnsureWlanAutoConfigRunning();
+WifiDetectionResult DetectWifiInterfaces();
 BluetoothDetectionResult DetectBluetoothRadios();

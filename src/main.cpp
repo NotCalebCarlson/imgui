@@ -5,7 +5,6 @@
 #include "roboto_font.h"
 #include <d3d11.h>
 #include <tchar.h>
-#include <wuapi.h>
 
 using namespace ImGui;
 

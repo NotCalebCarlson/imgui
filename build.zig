@@ -7,6 +7,10 @@ const cpp_sources = [_][]const u8{
     "src/main.cpp",
     "src/ui.cpp",
     "src/network.cpp",
+    "src/log.cpp",
+    "src/counter.cpp",
+    "src/hardware.cpp",
+    "src/update.cpp",
 
     imgui ++ "imgui.cpp",
     imgui ++ "imgui_draw.cpp",
