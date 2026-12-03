@@ -6,8 +6,8 @@
 
 #include "hardware.h"
 #include "log.h"
-#include "update.h"
 #include "ui.h"
+#include "update.h"
 
 using namespace ImGui;
 using std::format;
@@ -17,6 +17,17 @@ ImFont *g_FontRegular = nullptr;
 ImFont *g_FontLarge = nullptr;
 HardwareMonitor hardware_monitor;
 UpdateManager update_manager;
+
+void StartAutomaticTasks(const StartupOptions &options) {
+  application_log.append("[Startup] Starting hardware detection.\n");
+  hardware_monitor.start();
+
+  if (options.auto_update_download_install) {
+    application_log.append(
+        "[Startup] Automatically checking for and installing updates.\n");
+    update_manager.check_for_updates(true);
+  }
+}
 
 /*#### Activity Log ####*/
 
@@ -115,9 +126,9 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         Text("Bluetooth");
         TableNextColumn();
         if (data.searched_for_bluetooth) {
-            Text("%s", data.bluetooth.c_str());
+          Text("%s", data.bluetooth.c_str());
         } else {
-            Text("");
+          Text("");
         }
 
         EndTable();
@@ -152,6 +163,17 @@ void RenderWindowsAndDriverUpdates() {
     update_manager.cancel();
   EndDisabled();
 
+  if (!update_state.accepted_eulas.empty()) {
+    SameLine();
+    if (Button("View EULAs"))
+      OpenPopup("Accepted Update EULAs");
+  }
+
+  if (operation_in_progress) {
+    SameLine();
+    Text("Running for %s", update_manager.elapsed().c_str());
+  }
+
   if (operation_in_progress) {
     if (update_state.operation != UpdateTaskState::searching) {
       const std::string label = std::format("{}%", update_state.progress);
@@ -160,16 +182,52 @@ void RenderWindowsAndDriverUpdates() {
     }
   }
 
-  if (!update_state.message.empty())
-    TextWrapped("%s", update_state.message.c_str());
+  std::string status = update_state.message;
+  const std::size_t update_count = update_state.updates.size();
+  const std::string update_count_text =
+      std::format("{} update{}", update_count, update_count == 1 ? "" : "s");
+  switch (update_state.operation) {
+  case UpdateTaskState::ready:
+    status = std::format("{} available", update_count_text);
+    break;
+  case UpdateTaskState::downloading:
+    status = std::format("Downloading {}...", update_count_text);
+    break;
+  case UpdateTaskState::installing:
+    status = std::format("Installing {}...", update_count_text);
+    break;
+  default:
+    break;
+  }
+  if (!status.empty())
+    TextWrapped("%s", status.c_str());
   if (!update_state.updates.empty()) {
-    Text("%zu update(s) available:", update_state.updates.size());
     if (BeginChild("AvailableUpdates", ImVec2(-FLT_MIN, 100),
                    ImGuiChildFlags_Borders)) {
       for (const auto &title : update_state.updates)
         BulletText("%s", title.c_str());
     }
     EndChild();
+  }
+
+  SetNextWindowSize(ImVec2(600, 450), ImGuiCond_FirstUseEver);
+  if (BeginPopupModal("Accepted Update EULAs", nullptr,
+                      ImGuiWindowFlags_NoSavedSettings)) {
+    if (BeginChild("AcceptedEulaText", ImVec2(0, -GetFrameHeightWithSpacing()),
+                   ImGuiChildFlags_Borders)) {
+      for (std::size_t index = 0; index < update_state.accepted_eulas.size();
+           ++index) {
+        const auto &eula = update_state.accepted_eulas[index];
+        TextWrapped("%s", eula.title.c_str());
+        TextWrapped("%s", eula.text.c_str());
+        if (index + 1 < update_state.accepted_eulas.size())
+          Separator();
+      }
+    }
+    EndChild();
+    if (Button("Close"))
+      CloseCurrentPopup();
+    EndPopup();
   }
 }
 

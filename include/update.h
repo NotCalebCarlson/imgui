@@ -20,6 +20,11 @@ struct UpdateSnapshot {
   std::string message;
   int progress = 0;
   std::vector<std::string> updates;
+  struct Eula {
+    std::string title;
+    std::string text;
+  };
+  std::vector<Eula> accepted_eulas;
 };
 
 class UpdateManager {
@@ -34,8 +39,9 @@ public:
   UpdateManager(const UpdateManager &) = delete;
   UpdateManager &operator=(const UpdateManager &) = delete;
 
-  void check_for_updates();
+  void check_for_updates(bool install_when_found = false);
   void install_all_updates();
   void cancel();
   UpdateSnapshot snapshot() const;
+  std::string elapsed() const;
 };

@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <wuapi.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <format>
 #include <mutex>
@@ -11,6 +12,7 @@
 
 #include <oleauto.h>
 
+#include "counter.h"
 #include "log.h"
 #include "update.h"
 
@@ -151,43 +153,67 @@ public:
     worker.join();
   }
 
-  void check_for_updates() {
-    std::lock_guard lock(mutex);
-    if (is_busy(snapshot.operation))
-      return;
-    command = Command::check;
-    cancel_requested = false;
-    snapshot = {UpdateTaskState::searching,
-                "Searching Windows Update for software and driver updates...",
-                0,
-                {}};
+  void check_for_updates(bool install_when_found) {
+    {
+      std::lock_guard lock(mutex);
+      if (is_busy(snapshot.operation))
+        return;
+      command = Command::check;
+      cancel_requested = false;
+      auto_install_after_search = install_when_found;
+      counter.start_counter();
+      snapshot = {UpdateTaskState::searching,
+                  "Searching Windows Update for software and driver updates...",
+                  0,
+                  {},
+                  {}};
+    }
+    log_event("Update check requested.");
     condition.notify_one();
   }
 
   void install_all_updates() {
-    std::lock_guard lock(mutex);
-    if (snapshot.operation != UpdateTaskState::ready ||
-        snapshot.updates.empty())
-      return;
-    command = Command::install;
-    cancel_requested = false;
-    snapshot.operation = UpdateTaskState::downloading;
-    snapshot.message = "Downloading updates...";
-    snapshot.progress = 0;
+    std::size_t count = 0;
+    {
+      std::lock_guard lock(mutex);
+      if (snapshot.operation != UpdateTaskState::ready ||
+          snapshot.updates.empty())
+        return;
+      count = snapshot.updates.size();
+      command = Command::install;
+      cancel_requested = false;
+      auto_install_after_search = false;
+      counter.start_counter();
+      snapshot.operation = UpdateTaskState::downloading;
+      snapshot.message = "Downloading updates...";
+      snapshot.progress = 0;
+    }
+    log_event(std::format("Installation requested for {} update(s).", count));
     condition.notify_one();
   }
 
   void cancel() {
-    std::lock_guard lock(mutex);
-    if (is_busy(snapshot.operation)) {
-      cancel_requested = true;
-      snapshot.message = "Cancellation requested...";
+    std::string operation;
+    {
+      std::lock_guard lock(mutex);
+      if (is_busy(snapshot.operation) && !cancel_requested) {
+        cancel_requested = true;
+        operation = snapshot.message;
+        snapshot.message = "Cancellation requested...";
+      }
     }
+    if (!operation.empty())
+      log_event(std::format("Cancellation requested while {}.", operation));
   }
 
   UpdateSnapshot snapshot_copy() const {
     std::lock_guard lock(mutex);
     return snapshot;
+  }
+
+  std::string elapsed() const {
+    std::lock_guard lock(mutex);
+    return counter.update();
   }
 
 private:
@@ -209,6 +235,10 @@ private:
     return stopping;
   }
 
+  static void log_event(const std::string &message) {
+    application_log.append("[Updates] " + message + "\n");
+  }
+
   void set_status(UpdateTaskState operation, std::string message,
                   int progress = 0) {
     const std::string log_message = message;
@@ -217,6 +247,9 @@ private:
       snapshot.operation = operation;
       snapshot.message = std::move(message);
       snapshot.progress = progress;
+      if (operation == UpdateTaskState::failed ||
+          operation == UpdateTaskState::cancelled)
+        auto_install_after_search = false;
     }
     if (operation == UpdateTaskState::failed)
       application_log.append("[Updates] " + log_message + "\n");
@@ -233,7 +266,75 @@ private:
     snapshot.updates = std::move(titles);
   }
 
+  void set_accepted_eulas(std::vector<UpdateSnapshot::Eula> eulas) {
+    std::lock_guard lock(mutex);
+    snapshot.accepted_eulas = std::move(eulas);
+  }
+
+  void finish_search(LONG count) {
+    bool schedule_install = false;
+    {
+      std::lock_guard lock(mutex);
+      snapshot.operation =
+          count == 0 ? UpdateTaskState::completed : UpdateTaskState::ready;
+      snapshot.message =
+          count == 0 ? "No available updates were found."
+                     : std::format("Found {} available update(s).", count);
+      snapshot.progress = 0;
+      schedule_install = auto_install_after_search && count > 0;
+      auto_install_after_search = false;
+      if (schedule_install) {
+        command = Command::install;
+        snapshot.operation = UpdateTaskState::downloading;
+        snapshot.message = "Downloading updates...";
+      }
+    }
+
+    if (count == 0) {
+      log_event("Search completed; no applicable updates were found.");
+    } else {
+      log_event(
+          std::format("Search completed; {} update(s) are available.", count));
+    }
+    if (schedule_install) {
+      log_event("Automatically proceeding to download and install updates.");
+      condition.notify_one();
+    }
+  }
+
+  void add_accepted_eula(const std::string &title, const std::string &text) {
+    if (text.empty())
+      return;
+    std::lock_guard lock(mutex);
+    const auto exists = std::find_if(
+        snapshot.accepted_eulas.begin(), snapshot.accepted_eulas.end(),
+        [&title, &text](const UpdateSnapshot::Eula &eula) {
+          return eula.title == title && eula.text == text;
+        });
+    if (exists == snapshot.accepted_eulas.end())
+      snapshot.accepted_eulas.push_back({title, text});
+  }
+
+  void cache_accepted_eula(IUpdate *update, const std::string &title) {
+    BSTR eula_text = nullptr;
+    const HRESULT hr = update->get_EulaText(&eula_text);
+    if (FAILED(hr)) {
+      log_event(std::format("Could not read the accepted license for '{}'. {}",
+                            title,
+                            FormatHresult("Reading update license", hr)));
+      return;
+    }
+    const std::string text = BstrToUtf8(eula_text);
+    SysFreeString(eula_text);
+    if (text.empty()) {
+      log_event(std::format("No license text is available for '{}'.", title));
+      return;
+    }
+    add_accepted_eula(title, text);
+  }
+
   bool initialize_com() {
+    log_event("Initializing the Windows Update COM session.");
     const HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(result)) {
       set_status(UpdateTaskState::failed,
@@ -299,6 +400,7 @@ private:
   }
 
   void search_updates() {
+    log_event("Preparing the online update search.");
     updates.reset();
     ComPtr<IUpdateSearcher> searcher;
     HRESULT hr = session->CreateUpdateSearcher(searcher.put());
@@ -314,6 +416,7 @@ private:
                  FormatHresult("Enabling online update search", hr));
       return;
     }
+    log_event("Online update searcher is ready.");
 
     BSTR criteria = SysAllocString(L"IsInstalled=0 and IsHidden=0");
     if (criteria == nullptr) {
@@ -333,6 +436,7 @@ private:
       return;
     }
     ComPtr<ISearchJob> job;
+    log_event("Submitting search for applicable, uninstalled updates.");
     hr = searcher->BeginSearch(criteria, callback.get(), state, job.put());
     SysFreeString(criteria);
     if (FAILED(hr)) {
@@ -361,6 +465,7 @@ private:
     }
 
     if (cancellation_requested()) {
+      log_event("Stopping the update search.");
       ComPtr<ISearchResult> cancelled_result;
       const HRESULT end_result =
           searcher->EndSearch(job.get(), cancelled_result.put());
@@ -400,13 +505,13 @@ private:
     }
 
     std::vector<std::string> titles;
+    std::vector<UpdateSnapshot::Eula> accepted_eulas;
     titles.reserve(static_cast<std::size_t>(count));
     for (LONG index = 0; index < count; ++index) {
       ComPtr<IUpdate> update;
       hr = updates->get_Item(index, update.put());
       if (FAILED(hr)) {
-        application_log.append(FormatHresult("Reading update details", hr) +
-                               "\n");
+        log_event(FormatHresult("Reading update details", hr));
         titles.push_back("Update details unavailable");
         continue;
       }
@@ -414,26 +519,39 @@ private:
       BSTR title = nullptr;
       hr = update->get_Title(&title);
       if (FAILED(hr)) {
-        application_log.append(FormatHresult("Reading update title", hr) +
-                               "\n");
+        log_event(FormatHresult("Reading update title", hr));
         titles.push_back("Update title unavailable");
       } else {
         titles.push_back(BstrToUtf8(title));
+        log_event(std::format("Available update: {}", titles.back()));
+        VARIANT_BOOL eula_accepted = VARIANT_FALSE;
+        const HRESULT eula_status = update->get_EulaAccepted(&eula_accepted);
+        if (FAILED(eula_status)) {
+          log_event(std::format(
+              "Could not check license status for '{}'. {}", titles.back(),
+              FormatHresult("Checking update license status", eula_status)));
+        } else if (eula_accepted == VARIANT_TRUE) {
+          BSTR eula_text = nullptr;
+          const HRESULT text_status = update->get_EulaText(&eula_text);
+          if (FAILED(text_status)) {
+            log_event(std::format(
+                "Could not read the accepted license for '{}'. {}",
+                titles.back(),
+                FormatHresult("Reading update license", text_status)));
+          } else {
+            std::string text = BstrToUtf8(eula_text);
+            SysFreeString(eula_text);
+            if (!text.empty())
+              accepted_eulas.push_back({titles.back(), std::move(text)});
+          }
+        }
         SysFreeString(title);
       }
     }
 
     set_updates(std::move(titles));
-    if (count == 0) {
-      set_status(UpdateTaskState::completed,
-                 "No available updates were found.");
-      application_log.append("[Updates] No available updates were found\n");
-    } else {
-      set_status(UpdateTaskState::ready,
-                 std::format("Found {} available update(s).", count));
-      application_log.append(
-          std::format("[Updates] Found {} available update(s)\n", count));
-    }
+    set_accepted_eulas(std::move(accepted_eulas));
+    finish_search(count);
   }
 
   bool wait_for_download(IDownloadJob *job) {
@@ -460,6 +578,7 @@ private:
       if (completed == VARIANT_TRUE)
         return true;
       if (cancellation_requested() && !abort_requested) {
+        log_event("Requesting cancellation of the update download.");
         job->RequestAbort();
         abort_requested = true;
       }
@@ -491,6 +610,7 @@ private:
       if (completed == VARIANT_TRUE)
         return true;
       if (cancellation_requested() && !abort_requested) {
+        log_event("Requesting cancellation of update installation.");
         job->RequestAbort();
         abort_requested = true;
       }
@@ -513,7 +633,8 @@ private:
       return;
     }
 
-    std::vector<std::string> unaccepted_eulas;
+    log_event(
+        std::format("Checking license status for {} update(s).", update_count));
     for (LONG index = 0; index < update_count; ++index) {
       ComPtr<IUpdate> update;
       hr = updates->get_Item(index, update.put());
@@ -530,9 +651,6 @@ private:
                    FormatHresult("Checking update license status", hr));
         return;
       }
-      if (eula_accepted == VARIANT_TRUE)
-        continue;
-
       BSTR title = nullptr;
       hr = update->get_Title(&title);
       if (FAILED(hr)) {
@@ -540,21 +658,29 @@ private:
                    FormatHresult("Reading update title", hr));
         return;
       }
-      unaccepted_eulas.push_back(BstrToUtf8(title));
+      const std::string update_title = BstrToUtf8(title);
       SysFreeString(title);
-    }
-    if (!unaccepted_eulas.empty()) {
-      std::string message = "Some updates require license agreement acceptance "
-                            "in Windows Update. "
-                            "They were not accepted automatically: ";
-      for (std::size_t index = 0; index < unaccepted_eulas.size(); ++index) {
-        if (index != 0)
-          message += "; ";
-        message += unaccepted_eulas[index];
+      log_event(std::format("Preparing update: {}", update_title));
+
+      if (eula_accepted == VARIANT_TRUE) {
+        log_event(std::format("License already accepted: {}", update_title));
+        cache_accepted_eula(update.get(), update_title);
+        continue;
       }
-      set_status(UpdateTaskState::failed, std::move(message));
-      return;
+      log_event(std::format("Accepting license agreement: {}", update_title));
+      hr = update->AcceptEula();
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   std::format("Could not accept the license for '{}'. {}",
+                               update_title,
+                               FormatHresult("Accepting update license", hr)));
+        return;
+      }
+      log_event(std::format("License agreement accepted: {}", update_title));
+      cache_accepted_eula(update.get(), update_title);
     }
+    log_event(
+        "All update license agreements are accepted; preparing downloads.");
 
     ComPtr<IUpdateDownloader> downloader;
     hr = session->CreateUpdateDownloader(downloader.put());
@@ -580,6 +706,7 @@ private:
       return;
     }
     ComPtr<IDownloadJob> download_job;
+    log_event(std::format("Starting download of {} update(s).", update_count));
     hr = downloader->BeginDownload(download_callback.get(),
                                    download_callback.get(), state,
                                    download_job.put());
@@ -588,6 +715,7 @@ private:
                  FormatHresult("Starting update downloads", hr));
       return;
     }
+    log_event("Update download started.");
     if (!wait_for_download(download_job.get())) {
       download_job->CleanUp();
       return;
@@ -603,6 +731,7 @@ private:
     }
     if (cancellation_requested()) {
       set_status(UpdateTaskState::cancelled, "Update download cancelled.");
+      log_event("Update download cancelled.");
       return;
     }
 
@@ -624,8 +753,11 @@ private:
                  "started.");
       return;
     }
+    log_event("All updates downloaded successfully.");
 
     set_status(UpdateTaskState::installing, "Installing updates...", 0);
+    log_event(
+        std::format("Starting installation of {} update(s).", update_count));
     ComPtr<IUpdateInstaller> installer;
     hr = session->CreateUpdateInstaller(installer.put());
     if (FAILED(hr)) {
@@ -658,6 +790,7 @@ private:
                  FormatHresult("Starting update installation", hr));
       return;
     }
+    log_event("Update installation started.");
     if (!wait_for_installation(install_job.get())) {
       install_job->CleanUp();
       return;
@@ -673,6 +806,7 @@ private:
     }
     if (cancellation_requested()) {
       set_status(UpdateTaskState::cancelled, "Update installation cancelled.");
+      log_event("Update installation cancelled.");
       return;
     }
 
@@ -704,7 +838,8 @@ private:
     set_status(install_code == orcFailed ? UpdateTaskState::failed
                                          : UpdateTaskState::completed,
                message, 100);
-    application_log.append("[Updates] " + message + "\n");
+    if (install_code != orcFailed)
+      log_event(message);
   }
 
   mutable std::mutex mutex;
@@ -713,8 +848,10 @@ private:
   bool stopping = false;
   bool cancel_requested = false;
   bool com_initialized = false;
+  bool auto_install_after_search = false;
   Command command = Command::none;
   UpdateSnapshot snapshot;
+  Counter counter;
   ComPtr<IUpdateSession> session;
   ComPtr<IUpdateCollection> updates;
 };
@@ -723,10 +860,14 @@ UpdateManager::UpdateManager() : impl(std::make_unique<Impl>()) {}
 
 UpdateManager::~UpdateManager() = default;
 
-void UpdateManager::check_for_updates() { impl->check_for_updates(); }
+void UpdateManager::check_for_updates(bool install_when_found) {
+  impl->check_for_updates(install_when_found);
+}
 
 void UpdateManager::install_all_updates() { impl->install_all_updates(); }
 
 void UpdateManager::cancel() { impl->cancel(); }
 
 UpdateSnapshot UpdateManager::snapshot() const { return impl->snapshot_copy(); }
+
+std::string UpdateManager::elapsed() const { return impl->elapsed(); }

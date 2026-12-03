@@ -4,7 +4,9 @@
 #include "ui.h"
 #include "roboto_font.h"
 #include <d3d11.h>
+#include <shellapi.h>
 #include <tchar.h>
+#include <string_view>
 
 using namespace ImGui;
 
@@ -19,7 +21,56 @@ void CreateRenderTarget();
 void CleanupRenderTarget();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+enum class ArgumentParseResult { success, help, error };
+
+ArgumentParseResult ParseCommandLine(StartupOptions &options) {
+  int argument_count = 0;
+  LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
+  if (arguments == nullptr) {
+    MessageBoxW(nullptr, L"Could not read the command-line arguments.",
+                L"Driver Installer", MB_OK | MB_ICONERROR);
+    return ArgumentParseResult::error;
+  }
+
+  ArgumentParseResult result = ArgumentParseResult::success;
+  for (int index = 1; index < argument_count; ++index) {
+    const std::wstring_view argument(arguments[index]);
+    if (argument == L"--auto-update-download-install") {
+      options.auto_update_download_install = true;
+    } else if (argument == L"--help" || argument == L"-h") {
+      result = ArgumentParseResult::help;
+      break;
+    } else {
+      MessageBoxW(
+          nullptr,
+          L"Unknown command-line option. Use --help to see available options.",
+          L"Driver Installer", MB_OK | MB_ICONERROR);
+      result = ArgumentParseResult::error;
+      break;
+    }
+  }
+
+  LocalFree(arguments);
+  if (result == ArgumentParseResult::help) {
+    MessageBoxW(
+        nullptr,
+        L"Available options:\n"
+        L"  --auto-update-download-install\n"
+        L"      Check for updates and automatically download and install "
+        L"them.\n"
+        L"  --help, -h\n"
+        L"      Show this help.",
+        L"Driver Installer", MB_OK | MB_ICONINFORMATION);
+  }
+  return result;
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
+    StartupOptions startup_options;
+    const ArgumentParseResult argument_result = ParseCommandLine(startup_options);
+    if (argument_result != ArgumentParseResult::success)
+        return argument_result == ArgumentParseResult::help ? 0 : 2;
+
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance, nullptr, nullptr, nullptr, nullptr, L"DriverInstallerClass", nullptr };
     ::RegisterClassExW(&wc);
@@ -46,6 +97,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+
+    StartAutomaticTasks(startup_options);
 
     bool done = false;
     while (!done) {
