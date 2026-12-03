@@ -44,7 +44,7 @@ struct HardwareSpecs {
     vector<string> storage_devices{};
     string wifi_adapter;
     bool searched_for_wifi_adapter = false;
-    string bluetooth;
+    string bluetooth = "Not checked";
     bool searched_for_bluetooth = false;
 };
 
@@ -182,6 +182,29 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
             WlanCloseHandle(hClient, nullptr);
         }
     }
+
+    {
+        auto data = thread->Lock();
+        data->bluetooth = "Checking...";
+        data->searched_for_bluetooth = false;
+    }
+
+    const BluetoothDetectionResult bluetooth_result = DetectBluetoothRadios();
+    {
+        auto data = thread->Lock();
+        data->searched_for_bluetooth = true;
+        switch (bluetooth_result) {
+            case BluetoothDetectionResult::found:
+                data->bluetooth = "Yes";
+                break;
+            case BluetoothDetectionResult::none_found:
+                data->bluetooth = "No";
+                break;
+            case BluetoothDetectionResult::unavailable:
+                data->bluetooth = "Unable to check";
+                break;
+        }
+    }
     
 
     application_log.append("[Hardware] Specs refreshed\n");
@@ -272,7 +295,11 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         TableNextColumn();
         Text("Bluetooth");
         TableNextColumn();
-        Text("...");
+        if (data->searched_for_bluetooth) {
+            Text("%s", data->bluetooth.c_str());
+        } else {
+            Text("");
+        }
 
         EndTable();
     }

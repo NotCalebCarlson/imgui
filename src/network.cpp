@@ -4,10 +4,11 @@
 #include <windows.h>
 #include <winsvc.h>
 #include <wlanapi.h>
+#include <bluetoothapis.h>
 
 #include "log.hpp"
+#include "network.h"
 
-//#include network.h
 using namespace std;
 
 bool EnsureWlanAutoConfigRunning() {
@@ -112,4 +113,50 @@ bool EnsureWlanAutoConfigRunning() {
         "[Hardware] [Warning] WLAN AutoConfig service did not reach the running state (current state: {})\n",
         state));
     return false;
+}
+
+BluetoothDetectionResult DetectBluetoothRadios() {
+    BLUETOOTH_FIND_RADIO_PARAMS params{};
+    params.dwSize = sizeof(params);
+    HANDLE radio = nullptr;
+    HBLUETOOTH_RADIO_FIND find = BluetoothFindFirstRadio(&params, &radio);
+    if (find == nullptr) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_NO_MORE_ITEMS) {
+            application_log.append("[Hardware] No Bluetooth radios were found\n");
+            return BluetoothDetectionResult::none_found;
+        }
+        application_log.append(format(
+            "[Hardware] [Warning] Could not enumerate Bluetooth radios (error code {})\n",
+            error));
+        return BluetoothDetectionResult::unavailable;
+    }
+
+    DWORD radio_count = 0;
+    do {
+        ++radio_count;
+        CloseHandle(radio);
+        radio = nullptr;
+    } while (BluetoothFindNextRadio(find, &radio));
+
+    const DWORD error = GetLastError();
+    BluetoothFindRadioClose(find);
+    if (radio_count == 0) {
+        application_log.append(format(
+            "[Hardware] [Warning] Bluetooth radio enumeration failed (error code {})\n",
+            error));
+        return BluetoothDetectionResult::unavailable;
+    }
+
+    if (error != ERROR_NO_MORE_ITEMS) {
+        application_log.append(format(
+            "[Hardware] [Warning] Bluetooth radio enumeration stopped after {} radio(s) (error code {})\n",
+            radio_count,
+            error));
+    } else {
+        application_log.append(format(
+            "[Hardware] Found {} Bluetooth radio(s)\n",
+            radio_count));
+    }
+    return BluetoothDetectionResult::found;
 }

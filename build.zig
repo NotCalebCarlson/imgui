@@ -60,7 +60,7 @@ const system_libs = [_][]const u8{
     "d3d11",    "dxgi",     "d3dcompiler_47", "gdi32",   "imm32",
     "user32",   "kernel32", "shell32",        "dwmapi",  "wbemuuid",
     "ole32",    "oleaut32", "iphlpapi",       "ws2_32",  "pdh",
-    "advapi32", "powrprof", "propsys",        "wlanapi",
+    "advapi32", "bthprops", "powrprof",       "propsys", "wlanapi",
 };
 
 pub fn build(b: *std.Build) void {
