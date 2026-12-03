@@ -102,6 +102,7 @@ pub fn build(b: *std.Build) void {
     // Copy the executable to build-zig/ in the project root.
     const copy = b.addUpdateSourceFiles();
     copy.addCopyFileToSource(exe.getEmittedBin(), "build-zig/app.exe");
+    copy.addCopyFileToSource(exe.getEmittedPdb(), "build-zig/app.pdb");
     b.getInstallStep().dependOn(&copy.step);
 
     const run = b.addSystemCommand(&.{"wine"});
