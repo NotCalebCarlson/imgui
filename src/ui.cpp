@@ -2,6 +2,7 @@
 #include <minwindef.h>
 #include <winnt.h>
 #include <windows.h>
+#include <winsvc.h>
 #include <wlanapi.h>
 
 #include "hwinfo/hwinfo.h"
@@ -12,14 +13,15 @@
 #include "safe_thread.hpp"
 #include "counter.hpp"
 #include "log.hpp"
+#include "network.h"
 
 using namespace ImGui;
 using namespace std;
 
+Log application_log;
 
 /*############################################################# Log #############################################################*/
 
-Log application_log = Log();
 void RenderLog() {
     SeparatorText("Activity Log");
     if(Button("Clear Log"))
@@ -137,42 +139,48 @@ void T_RefreshSpecs(SafeThread<HardwareSpecs>* thread)
         data->searched_for_wifi_adapter = false;
     }
 
-    HANDLE hClient = nullptr;
-    DWORD dwMaxClient = 2;
-    DWORD dwCurVersion = 0;
-    const DWORD open_status = WlanOpenHandle(dwMaxClient, nullptr, &dwCurVersion, &hClient);
-    if (open_status != ERROR_SUCCESS) {
+    if (!EnsureWlanAutoConfigRunning()) {
         auto data = thread->Lock();
         data->wifi_adapter = "Unable to check";
         data->searched_for_wifi_adapter = true;
-        application_log.append(format(
-            "[Hardware] [Warning] Could not open a WLAN client handle (error code {})\n",
-            open_status));
     } else {
-        PWLAN_INTERFACE_INFO_LIST pIfList = nullptr;
-        const DWORD enum_status = WlanEnumInterfaces(hClient, nullptr, &pIfList);
-        auto data = thread->Lock();
-        data->searched_for_wifi_adapter = true;
-        if (enum_status != ERROR_SUCCESS) {
+        HANDLE hClient = nullptr;
+        DWORD dwMaxClient = 2;
+        DWORD dwCurVersion = 0;
+        const DWORD open_status = WlanOpenHandle(dwMaxClient, nullptr, &dwCurVersion, &hClient);
+        if (open_status != ERROR_SUCCESS) {
+            auto data = thread->Lock();
             data->wifi_adapter = "Unable to check";
+            data->searched_for_wifi_adapter = true;
             application_log.append(format(
-                "[Hardware] [Warning] Could not enumerate WLAN interfaces (error code {})\n",
-                enum_status));
-        } else if (pIfList == nullptr) {
-            data->wifi_adapter = "Unable to check";
-            application_log.append(
-                "[Hardware] [Warning] WLAN interface enumeration returned no interface list\n");
-        } else if (pIfList->dwNumberOfItems == 0) {
-            data->wifi_adapter = "No";
-            application_log.append("[Hardware] No WLAN interfaces were enumerated\n");
+                "[Hardware] [Warning] Could not open a WLAN client handle (error code {})\n",
+                open_status));
         } else {
-            data->wifi_adapter = "Yes";
-            application_log.append(format(
-                "[Hardware] Enumerated {} WLAN interface(s)\n",
-                pIfList->dwNumberOfItems));
+            PWLAN_INTERFACE_INFO_LIST pIfList = nullptr;
+            const DWORD enum_status = WlanEnumInterfaces(hClient, nullptr, &pIfList);
+            auto data = thread->Lock();
+            data->searched_for_wifi_adapter = true;
+            if (enum_status != ERROR_SUCCESS) {
+                data->wifi_adapter = "Unable to check";
+                application_log.append(format(
+                    "[Hardware] [Warning] Could not enumerate WLAN interfaces (error code {})\n",
+                    enum_status));
+            } else if (pIfList == nullptr) {
+                data->wifi_adapter = "Unable to check";
+                application_log.append(
+                    "[Hardware] [Warning] WLAN interface enumeration returned no interface list\n");
+            } else if (pIfList->dwNumberOfItems == 0) {
+                data->wifi_adapter = "No";
+                application_log.append("[Hardware] No WLAN interfaces were enumerated\n");
+            } else {
+                data->wifi_adapter = "Yes";
+                application_log.append(format(
+                    "[Hardware] Enumerated {} WLAN interface(s)\n",
+                    pIfList->dwNumberOfItems));
+            }
+            if (pIfList != nullptr) WlanFreeMemory(pIfList);
+            WlanCloseHandle(hClient, nullptr);
         }
-        if (pIfList != nullptr) WlanFreeMemory(pIfList);
-        WlanCloseHandle(hClient, nullptr);
     }
     
 

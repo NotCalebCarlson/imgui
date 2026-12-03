@@ -6,6 +6,7 @@ const hwinfo = "external/hwinfo/";
 const cpp_sources = [_][]const u8{
     "src/main.cpp",
     "src/ui.cpp",
+    "src/network.cpp",
 
     imgui ++ "imgui.cpp",
     imgui ++ "imgui_draw.cpp",
@@ -56,10 +57,10 @@ const include_dirs = [_][]const u8{
 };
 
 const system_libs = [_][]const u8{
-    "d3d11",    "dxgi",     "d3dcompiler_47", "gdi32",  "imm32",
-    "user32",   "kernel32", "shell32",        "dwmapi", "wbemuuid",
-    "ole32",    "oleaut32", "iphlpapi",       "ws2_32", "pdh",
-    "powrprof", "propsys",  "wlanapi",
+    "d3d11",    "dxgi",     "d3dcompiler_47", "gdi32",   "imm32",
+    "user32",   "kernel32", "shell32",        "dwmapi",  "wbemuuid",
+    "ole32",    "oleaut32", "iphlpapi",       "ws2_32",  "pdh",
+    "advapi32", "powrprof", "propsys",        "wlanapi",
 };
 
 pub fn build(b: *std.Build) void {

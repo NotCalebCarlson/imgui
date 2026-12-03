@@ -30,3 +30,5 @@ public:
         this->log.clear();
     }
 };
+
+extern Log application_log;
