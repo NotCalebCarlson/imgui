@@ -166,6 +166,7 @@ public:
                   "Searching Windows Update for software and driver updates...",
                   0,
                   {},
+                  {},
                   {}};
     }
     log_event("Update check requested.");
@@ -263,7 +264,26 @@ private:
 
   void set_updates(std::vector<std::string> titles) {
     std::lock_guard lock(mutex);
+    snapshot.download_progress.assign(titles.size(), 0);
     snapshot.updates = std::move(titles);
+  }
+
+  void set_download_progress(LONG current_index, LONG percent) {
+    std::lock_guard lock(mutex);
+    if (current_index < 0 || static_cast<std::size_t>(current_index) >=
+                                 snapshot.download_progress.size())
+      return;
+
+    for (LONG index = 0; index < current_index; ++index)
+      snapshot.download_progress[static_cast<std::size_t>(index)] = 100;
+    snapshot.download_progress[static_cast<std::size_t>(current_index)] =
+        std::clamp(percent, 0L, 100L);
+  }
+
+  void complete_download_progress() {
+    std::lock_guard lock(mutex);
+    std::fill(snapshot.download_progress.begin(),
+              snapshot.download_progress.end(), 100);
   }
 
   void set_accepted_eulas(std::vector<UpdateSnapshot::Eula> eulas) {
@@ -573,6 +593,14 @@ private:
         if (SUCCEEDED(progress->get_PercentComplete(&percent))) {
           set_progress("Downloading updates...", percent);
         }
+
+        LONG current_index = -1;
+        LONG current_percent = 0;
+        if (SUCCEEDED(progress->get_CurrentUpdateIndex(&current_index)) &&
+            SUCCEEDED(
+                progress->get_CurrentUpdatePercentComplete(&current_percent))) {
+          set_download_progress(current_index, current_percent);
+        }
       }
 
       if (completed == VARIANT_TRUE)
@@ -753,6 +781,7 @@ private:
                  "started.");
       return;
     }
+    complete_download_progress();
     log_event("All updates downloaded successfully.");
 
     set_status(UpdateTaskState::installing, "Installing updates...", 0);

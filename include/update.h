@@ -20,6 +20,7 @@ struct UpdateSnapshot {
   std::string message;
   int progress = 0;
   std::vector<std::string> updates;
+  std::vector<int> download_progress;
   struct Eula {
     std::string title;
     std::string text;

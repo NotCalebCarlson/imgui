@@ -86,6 +86,7 @@ pub fn build(b: *std.Build) void {
         .files = &cpp_sources,
         .flags = &.{ "-std=c++23", "-gen-cdb-fragment-path", cdb_dir },
     });
+    mod.addCMacro("HWINFO_STATIC", "1");
     for (include_dirs) |dir| mod.addIncludePath(b.path(dir));
     for (system_libs) |lib| mod.linkSystemLibrary(lib, .{});
 

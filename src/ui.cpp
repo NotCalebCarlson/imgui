@@ -34,6 +34,7 @@ void StartAutomaticTasks(const StartupOptions &options) {
 void RenderLog() {
   static bool auto_scroll = true;
 
+  Dummy(ImVec2(0, GetTextLineHeightWithSpacing() * 0.5f));
   SeparatorText("Activity Log");
   if (Button("Clear Log"))
     application_log.clear();
@@ -54,6 +55,7 @@ void RenderLog() {
 
 void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
 
+    Dummy(ImVec2(0, GetTextLineHeightWithSpacing() * 0.5f));
     SeparatorText("System Hardware Info");
 
     if (Button("Refresh Hardware Specs")) {
@@ -117,9 +119,9 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
         Text("Wi-Fi Adapter");
         TableNextColumn();
         if (data.searched_for_wifi_adapter) {
-            Text("%s", data.wifi_adapter.c_str());
+          Text("%s", data.wifi_adapter.c_str());
         } else {
-            Text("");
+          Text("");
         }
 
         TableNextColumn();
@@ -138,6 +140,7 @@ void RenderHardwareSpecs(ImGuiTableFlags table_flags) {
 /*#### Windows and Driver Updates ####*/
 
 void RenderWindowsAndDriverUpdates() {
+  Dummy(ImVec2(0, GetTextLineHeightWithSpacing() * 0.5f));
   SeparatorText("Windows and Driver Updates");
   const UpdateSnapshot update_state = update_manager.snapshot();
   const bool operation_in_progress =
@@ -202,10 +205,33 @@ void RenderWindowsAndDriverUpdates() {
   if (!status.empty())
     TextWrapped("%s", status.c_str());
   if (!update_state.updates.empty()) {
-    if (BeginChild("AvailableUpdates", ImVec2(-FLT_MIN, 100),
+    if (BeginChild("AvailableUpdates", ImVec2(-FLT_MIN, 150),
                    ImGuiChildFlags_Borders)) {
-      for (const auto &title : update_state.updates)
-        BulletText("%s", title.c_str());
+      if (BeginTable("UpdateProgress", 2,
+                     ImGuiTableFlags_SizingStretchProp |
+                         ImGuiTableFlags_BordersInnerV)) {
+        TableSetupColumn("Update", ImGuiTableColumnFlags_WidthFixed, 300.0f);
+        TableSetupColumn("Download", ImGuiTableColumnFlags_WidthStretch);
+        for (std::size_t index = 0; index < update_state.updates.size();
+             ++index) {
+          const int progress = index < update_state.download_progress.size()
+                                   ? update_state.download_progress[index]
+                                   : 0;
+          TableNextRow();
+          TableNextColumn();
+          TextUnformatted(update_state.updates[index].c_str());
+          TableNextColumn();
+          PushID(static_cast<int>(index));
+          const std::string label =
+              update_state.operation == UpdateTaskState::downloading
+                  ? std::format("{}%", progress)
+                  : (progress == 100 ? "Downloaded" : "Not started");
+          ProgressBar(static_cast<float>(progress) / 100.0f,
+                      ImVec2(-FLT_MIN, 0), label.c_str());
+          PopID();
+        }
+        EndTable();
+      }
     }
     EndChild();
   }
@@ -243,6 +269,8 @@ void RenderUI() {
     ImGuiTableFlags table_flags =
         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH | ImGuiTableFlags_SizingFixedFit;
     ImGuiStyle &style = GetStyle();
+    style.WindowPadding.x = 20.0f;
+    style.WindowBorderSize = 0.0f;
     style.FrameRounding = 3.0f;
     style.FrameBorderSize = 1.0f;
     Begin("Automatic Updates", nullptr, flags);
