@@ -211,7 +211,7 @@ void RenderWindowsAndDriverUpdates() {
                      ImGuiTableFlags_SizingStretchProp |
                          ImGuiTableFlags_BordersInnerV)) {
         TableSetupColumn("Update", ImGuiTableColumnFlags_WidthFixed, 300.0f);
-        TableSetupColumn("Download", ImGuiTableColumnFlags_WidthStretch);
+        TableSetupColumn("Download", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         for (std::size_t index = 0; index < update_state.updates.size();
              ++index) {
           const int progress = index < update_state.download_progress.size()
