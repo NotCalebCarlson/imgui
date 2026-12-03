@@ -205,7 +205,7 @@ void RenderWindowsAndDriverUpdates() {
   if (!status.empty())
     TextWrapped("%s", status.c_str());
   if (!update_state.updates.empty()) {
-    if (BeginChild("AvailableUpdates", ImVec2(-FLT_MIN, 150),
+    if (BeginChild("AvailableUpdates", ImVec2(0, 150),
                    ImGuiChildFlags_Borders)) {
       if (BeginTable("UpdateProgress", 2,
                      ImGuiTableFlags_SizingStretchProp |
