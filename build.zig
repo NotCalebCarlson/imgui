@@ -87,7 +87,11 @@ pub fn build(b: *std.Build) void {
     embedPciHeader(b, mod, "pci.ids.h", "pci_ids", false);
     embedPciHeader(b, mod, "pci_vendors.h", "pci_vendors", true);
 
-    const exe = b.addExecutable(.{ .name = "app", .root_module = mod });
+    const exe = b.addExecutable(.{
+        .name = "app",
+        .root_module = mod,
+        .win32_manifest = b.path("app.manifest"),
+    });
     exe.subsystem = .Windows;
     // Copy the executable to build-zig/ in the project root.
     const copy = b.addUpdateSourceFiles();
