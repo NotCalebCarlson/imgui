@@ -2,13 +2,16 @@
 #include <wuapi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <format>
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 
 #include <oleauto.h>
@@ -136,6 +139,41 @@ std::string BstrToUtf8(BSTR value) {
   WideCharToMultiByte(CP_UTF8, 0, value, length, result.data(), required,
                       nullptr, nullptr);
   return result;
+}
+
+bool ContainsWordCaseInsensitive(std::string_view haystack,
+                                 std::string_view word) {
+  if (word.empty() || haystack.size() < word.size())
+    return false;
+
+  auto is_word_char = [](unsigned char ch) {
+    return std::isalnum(ch) != 0;
+  };
+
+  for (std::size_t pos = 0; pos + word.size() <= haystack.size(); ++pos) {
+    bool match = true;
+    for (std::size_t offset = 0; offset < word.size(); ++offset) {
+      const auto a =
+          static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(haystack[pos + offset])));
+      const auto b =
+          static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(word[offset])));
+      if (a != b) {
+        match = false;
+        break;
+      }
+    }
+    if (!match)
+      continue;
+
+    const bool left_ok =
+        pos == 0 || !is_word_char(static_cast<unsigned char>(haystack[pos - 1]));
+    const bool right_ok =
+        pos + word.size() == haystack.size() ||
+        !is_word_char(static_cast<unsigned char>(haystack[pos + word.size()]));
+    if (left_ok && right_ok)
+      return true;
+  }
+  return false;
 }
 
 } // namespace
@@ -567,6 +605,276 @@ private:
     log_event("Simulated updates installed successfully. A restart is required.");
   }
 
+  bool is_preview_update(IUpdate *update, const std::string &title) const {
+    VARIANT_BOOL is_beta = VARIANT_FALSE;
+    if (SUCCEEDED(update->get_IsBeta(&is_beta)) && is_beta == VARIANT_TRUE)
+      return true;
+
+    if (ContainsWordCaseInsensitive(title, "preview"))
+      return true;
+
+    ComPtr<ICategoryCollection> categories;
+    if (SUCCEEDED(update->get_Categories(categories.put())) && categories) {
+      LONG cat_count = 0;
+      if (SUCCEEDED(categories->get_Count(&cat_count))) {
+        for (LONG idx = 0; idx < cat_count; ++idx) {
+          ComPtr<ICategory> category;
+          if (FAILED(categories->get_Item(idx, category.put())) || !category)
+            continue;
+          BSTR cat_name = nullptr;
+          if (SUCCEEDED(category->get_Name(&cat_name)) && cat_name != nullptr) {
+            const std::string name = BstrToUtf8(cat_name);
+            SysFreeString(cat_name);
+            if (ContainsWordCaseInsensitive(name, "preview"))
+              return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  std::string update_unique_key(IUpdate *update,
+                                const std::string &fallback_title) const {
+    ComPtr<IUpdateIdentity> identity;
+    if (SUCCEEDED(update->get_Identity(identity.put())) && identity) {
+      BSTR update_id = nullptr;
+      LONG revision = 0;
+      if (SUCCEEDED(identity->get_UpdateID(&update_id)) &&
+          update_id != nullptr) {
+        std::string key = BstrToUtf8(update_id);
+        SysFreeString(update_id);
+        if (SUCCEEDED(identity->get_RevisionNumber(&revision)))
+          key += ":" + std::to_string(revision);
+        return key;
+      }
+    }
+    return "title:" + fallback_title;
+  }
+
+  bool register_microsoft_update_service(BSTR service_id) const {
+    CLSID mgr_clsid{};
+    if (FAILED(CLSIDFromProgID(L"Microsoft.Update.ServiceManager", &mgr_clsid)))
+      return false;
+
+    ComPtr<IDispatch> service_manager;
+    if (FAILED(CoCreateInstance(
+            mgr_clsid, nullptr, CLSCTX_INPROC_SERVER, IID_IDispatch,
+            reinterpret_cast<void **>(service_manager.put())))) {
+      return false;
+    }
+
+    LPOLESTR method_name = const_cast<LPOLESTR>(L"AddService2");
+    DISPID disp_id = DISPID_UNKNOWN;
+    if (FAILED(service_manager->GetIDsOfNames(IID_NULL, &method_name, 1,
+                                              LOCALE_USER_DEFAULT, &disp_id))) {
+      return false;
+    }
+
+    // AddServiceFlag: asfAllowPendingRegistration (1) |
+    // asfAllowOnlineRegistration (2) | asfRegisterServiceWithAU (4).
+    constexpr LONG kAddServiceFlags = 1 | 2 | 4;
+    VARIANT args[3];
+    for (auto &arg : args)
+      VariantInit(&arg);
+
+    // IDispatch arguments are passed in reverse order.
+    args[0].vt = VT_BSTR;
+    args[0].bstrVal = SysAllocString(L"");
+    args[1].vt = VT_I4;
+    args[1].lVal = kAddServiceFlags;
+    args[2].vt = VT_BSTR;
+    args[2].bstrVal = SysAllocString(service_id);
+
+    DISPPARAMS params{};
+    params.rgvarg = args;
+    params.cArgs = 3;
+
+    VARIANT result;
+    VariantInit(&result);
+    const HRESULT hr = service_manager->Invoke(
+        disp_id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params,
+        &result, nullptr, nullptr);
+
+    VariantClear(&result);
+    for (auto &arg : args)
+      VariantClear(&arg);
+    return SUCCEEDED(hr);
+  }
+
+  void configure_search_service(IUpdateSearcher *searcher) const {
+    constexpr wchar_t kMicrosoftUpdateServiceId[] =
+        L"7971f918-a847-4430-9279-4a52d1efe18d";
+
+    BSTR service_id = SysAllocString(kMicrosoftUpdateServiceId);
+    if (service_id != nullptr) {
+      if (register_microsoft_update_service(service_id) &&
+          SUCCEEDED(searcher->put_ServerSelection(ssOthers)) &&
+          SUCCEEDED(searcher->put_ServiceID(service_id))) {
+        SysFreeString(service_id);
+        log_event("Searching against Microsoft Update service.");
+        return;
+      }
+      SysFreeString(service_id);
+    }
+
+    if (SUCCEEDED(searcher->put_ServerSelection(ssWindowsUpdate))) {
+      log_event("Searching against public Windows Update service.");
+    } else {
+      log_event("Using default Windows Update service selection.");
+    }
+  }
+
+  bool run_search_query(IUpdateSearcher *searcher, const wchar_t *criteria_text,
+                        ComPtr<IUpdateCollection> &result_updates,
+                        bool &was_cancelled, std::string &error_message) {
+    was_cancelled = false;
+    BSTR criteria = SysAllocString(criteria_text);
+    if (criteria == nullptr) {
+      error_message = "Could not allocate Windows Update search criteria.";
+      return false;
+    }
+
+    VARIANT state;
+    VariantInit(&state);
+    ComPtr<IDispatch> callback;
+    callback.attach(new (std::nothrow) AutomationCallback());
+    if (!callback) {
+      SysFreeString(criteria);
+      error_message = "Could not create update search callback.";
+      return false;
+    }
+
+    ComPtr<ISearchJob> job;
+    HRESULT hr = searcher->BeginSearch(criteria, callback.get(), state, job.put());
+    SysFreeString(criteria);
+    if (FAILED(hr)) {
+      error_message = FormatHresult("Starting update search", hr);
+      return false;
+    }
+
+    bool abort_requested = false;
+    while (true) {
+      VARIANT_BOOL completed = VARIANT_FALSE;
+      hr = job->get_IsCompleted(&completed);
+      if (FAILED(hr)) {
+        job->RequestAbort();
+        error_message = FormatHresult("Checking search progress", hr);
+        return false;
+      }
+      if (completed == VARIANT_TRUE)
+        break;
+      if (cancellation_requested() && !abort_requested) {
+        job->RequestAbort();
+        abort_requested = true;
+      }
+      Sleep(200);
+    }
+
+    if (cancellation_requested()) {
+      log_event("Stopping the update search.");
+      ComPtr<ISearchResult> cancelled_result;
+      const HRESULT end_result =
+          searcher->EndSearch(job.get(), cancelled_result.put());
+      job->CleanUp();
+      error_message =
+          FAILED(end_result)
+              ? "Update search cancelled. " +
+                    FormatHresult("Finishing cancelled search", end_result)
+              : "Update search cancelled.";
+      was_cancelled = true;
+      return false;
+    }
+
+    ComPtr<ISearchResult> result;
+    hr = searcher->EndSearch(job.get(), result.put());
+    job->CleanUp();
+    if (FAILED(hr)) {
+      error_message = FormatHresult("Finishing update search", hr);
+      return false;
+    }
+
+    hr = result->get_Updates(result_updates.put());
+    if (FAILED(hr)) {
+      error_message = FormatHresult("Reading search results", hr);
+      return false;
+    }
+    return true;
+  }
+
+  void collect_updates(IUpdateCollection *source,
+                       IUpdateCollection *destination,
+                       std::unordered_set<std::string> &seen_keys,
+                       std::vector<std::string> &titles,
+                       std::vector<UpdateSnapshot::Eula> &accepted_eulas) {
+    if (source == nullptr)
+      return;
+
+    LONG count = 0;
+    if (FAILED(source->get_Count(&count)))
+      return;
+
+    for (LONG index = 0; index < count; ++index) {
+      ComPtr<IUpdate> update;
+      HRESULT hr = source->get_Item(index, update.put());
+      if (FAILED(hr) || !update) {
+        log_event(FormatHresult("Reading update details", hr));
+        continue;
+      }
+
+      BSTR title = nullptr;
+      std::string title_utf8 = "Update title unavailable";
+      hr = update->get_Title(&title);
+      if (FAILED(hr)) {
+        log_event(FormatHresult("Reading update title", hr));
+      } else {
+        title_utf8 = BstrToUtf8(title);
+        SysFreeString(title);
+      }
+
+      const std::string key = update_unique_key(update.get(), title_utf8);
+      if (!seen_keys.insert(key).second)
+        continue;
+
+      if (is_preview_update(update.get(), title_utf8)) {
+        log_event(std::format("Skipping preview update: {}", title_utf8));
+        continue;
+      }
+
+      LONG added_index = 0;
+      hr = destination->Add(update.get(), &added_index);
+      if (FAILED(hr)) {
+        log_event(std::format("Could not queue '{}'. {}", title_utf8,
+                              FormatHresult("Adding update to collection", hr)));
+        continue;
+      }
+
+      titles.push_back(title_utf8);
+      log_event(std::format("Available update: {}", titles.back()));
+
+      VARIANT_BOOL eula_accepted = VARIANT_FALSE;
+      const HRESULT eula_status = update->get_EulaAccepted(&eula_accepted);
+      if (FAILED(eula_status)) {
+        log_event(std::format(
+            "Could not check license status for '{}'. {}", titles.back(),
+            FormatHresult("Checking update license status", eula_status)));
+      } else if (eula_accepted == VARIANT_TRUE) {
+        BSTR eula_text = nullptr;
+        const HRESULT text_status = update->get_EulaText(&eula_text);
+        if (FAILED(text_status)) {
+          log_event(std::format(
+              "Could not read the accepted license for '{}'. {}", titles.back(),
+              FormatHresult("Reading update license", text_status)));
+        } else {
+          std::string text = BstrToUtf8(eula_text);
+          SysFreeString(eula_text);
+          if (!text.empty())
+            accepted_eulas.push_back({titles.back(), std::move(text)});
+        }
+      }
+    }
+  }
+
   void search_updates() {
     log_event("Preparing the online update search.");
     updates.reset();
@@ -584,139 +892,86 @@ private:
                  FormatHresult("Enabling online update search", hr));
       return;
     }
+    configure_search_service(searcher.get());
     log_event("Online update searcher is ready.");
 
-    BSTR criteria = SysAllocString(L"IsInstalled=0 and IsHidden=0");
-    if (criteria == nullptr) {
-      set_status(UpdateTaskState::failed,
-                 "Could not allocate Windows Update search criteria.");
-      return;
-    }
-
-    VARIANT state;
-    VariantInit(&state);
-    ComPtr<IDispatch> callback;
-    callback.attach(new (std::nothrow) AutomationCallback());
-    if (!callback) {
-      SysFreeString(criteria);
-      set_status(UpdateTaskState::failed,
-                 "Could not create update search callback.");
-      return;
-    }
-    ComPtr<ISearchJob> job;
-    log_event("Submitting search for applicable, uninstalled updates.");
-    hr = searcher->BeginSearch(criteria, callback.get(), state, job.put());
-    SysFreeString(criteria);
+    CLSID coll_clsid{};
+    hr = CLSIDFromProgID(L"Microsoft.Update.UpdateColl", &coll_clsid);
     if (FAILED(hr)) {
       set_status(UpdateTaskState::failed,
-                 FormatHresult("Starting update search", hr));
+                 FormatHresult("Locating update collection", hr));
       return;
     }
-
-    bool abort_requested = false;
-    while (true) {
-      VARIANT_BOOL completed = VARIANT_FALSE;
-      hr = job->get_IsCompleted(&completed);
-      if (FAILED(hr)) {
-        job->RequestAbort();
-        set_status(UpdateTaskState::failed,
-                   FormatHresult("Checking search progress", hr));
-        return;
-      }
-      if (completed == VARIANT_TRUE)
-        break;
-      if (cancellation_requested() && !abort_requested) {
-        job->RequestAbort();
-        abort_requested = true;
-      }
-      Sleep(200);
-    }
-
-    if (cancellation_requested()) {
-      log_event("Stopping the update search.");
-      ComPtr<ISearchResult> cancelled_result;
-      const HRESULT end_result =
-          searcher->EndSearch(job.get(), cancelled_result.put());
-      job->CleanUp();
-      const std::string message =
-          FAILED(end_result)
-              ? "Update search cancelled. " +
-                    FormatHresult("Finishing cancelled search", end_result)
-              : "Update search cancelled.";
-      set_status(UpdateTaskState::cancelled, message);
-      return;
-    }
-
-    ComPtr<ISearchResult> result;
-    hr = searcher->EndSearch(job.get(), result.put());
-    job->CleanUp();
+    ComPtr<IUpdateCollection> combined_updates;
+    hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
+                          __uuidof(IUpdateCollection),
+                          reinterpret_cast<void **>(combined_updates.put()));
     if (FAILED(hr)) {
       set_status(UpdateTaskState::failed,
-                 FormatHresult("Finishing update search", hr));
+                 FormatHresult("Creating update collection", hr));
       return;
     }
 
-    hr = result->get_Updates(updates.put());
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Reading search results", hr));
-      return;
-    }
-
-    LONG count = 0;
-    hr = updates->get_Count(&count);
-    if (FAILED(hr)) {
-      updates.reset();
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Counting available updates", hr));
-      return;
-    }
-
+    std::unordered_set<std::string> seen_keys;
     std::vector<std::string> titles;
     std::vector<UpdateSnapshot::Eula> accepted_eulas;
-    titles.reserve(static_cast<std::size_t>(count));
-    for (LONG index = 0; index < count; ++index) {
-      ComPtr<IUpdate> update;
-      hr = updates->get_Item(index, update.put());
-      if (FAILED(hr)) {
-        log_event(FormatHresult("Reading update details", hr));
-        titles.push_back("Update details unavailable");
-        continue;
-      }
 
-      BSTR title = nullptr;
-      hr = update->get_Title(&title);
-      if (FAILED(hr)) {
-        log_event(FormatHresult("Reading update title", hr));
-        titles.push_back("Update title unavailable");
-      } else {
-        titles.push_back(BstrToUtf8(title));
-        log_event(std::format("Available update: {}", titles.back()));
-        VARIANT_BOOL eula_accepted = VARIANT_FALSE;
-        const HRESULT eula_status = update->get_EulaAccepted(&eula_accepted);
-        if (FAILED(eula_status)) {
-          log_event(std::format(
-              "Could not check license status for '{}'. {}", titles.back(),
-              FormatHresult("Checking update license status", eula_status)));
-        } else if (eula_accepted == VARIANT_TRUE) {
-          BSTR eula_text = nullptr;
-          const HRESULT text_status = update->get_EulaText(&eula_text);
-          if (FAILED(text_status)) {
-            log_event(std::format(
-                "Could not read the accepted license for '{}'. {}",
-                titles.back(),
-                FormatHresult("Reading update license", text_status)));
-          } else {
-            std::string text = BstrToUtf8(eula_text);
-            SysFreeString(eula_text);
-            if (!text.empty())
-              accepted_eulas.push_back({titles.back(), std::move(text)});
-          }
+    log_event("Searching for standard Windows and driver updates...");
+    ComPtr<IUpdateCollection> primary_results;
+    bool cancelled = false;
+    std::string error_message;
+    if (!run_search_query(searcher.get(), L"IsInstalled=0 and IsHidden=0",
+                          primary_results, cancelled, error_message)) {
+      if (cancelled) {
+        set_status(UpdateTaskState::cancelled, error_message);
+        return;
+      }
+      // Fall back to public Windows Update if Microsoft Update service query failed.
+      ServerSelection selection = ssDefault;
+      if (SUCCEEDED(searcher->get_ServerSelection(&selection)) &&
+          selection == ssOthers &&
+          SUCCEEDED(searcher->put_ServerSelection(ssWindowsUpdate))) {
+        log_event(std::format(
+            "{}; retrying with public Windows Update service.", error_message));
+        error_message.clear();
+        if (!run_search_query(searcher.get(), L"IsInstalled=0 and IsHidden=0",
+                              primary_results, cancelled, error_message)) {
+          set_status(cancelled ? UpdateTaskState::cancelled
+                               : UpdateTaskState::failed,
+                     error_message);
+          return;
         }
-        SysFreeString(title);
+      } else {
+        set_status(UpdateTaskState::failed, error_message);
+        return;
       }
     }
+    collect_updates(primary_results.get(), combined_updates.get(), seen_keys,
+                    titles, accepted_eulas);
 
+    log_event("Searching for optional and additional updates...");
+    ComPtr<IUpdateCollection> optional_results;
+    error_message.clear();
+    if (!run_search_query(searcher.get(),
+                          L"IsInstalled=0 and IsHidden=0 and BrowseOnly=1",
+                          optional_results, cancelled, error_message)) {
+      if (cancelled) {
+        set_status(UpdateTaskState::cancelled, error_message);
+        return;
+      }
+      // Non-fatal if optional/BrowseOnly query isn't supported; keep primary results.
+      log_event(std::format(
+          "Optional update query skipped ({}); continuing with standard results.",
+          error_message));
+    } else {
+      collect_updates(optional_results.get(), combined_updates.get(), seen_keys,
+                      titles, accepted_eulas);
+    }
+
+    combined_updates->AddRef();
+    updates.attach(combined_updates.get());
+
+    const LONG count = static_cast<LONG>(titles.size());
     set_updates(std::move(titles));
     set_accepted_eulas(std::move(accepted_eulas));
     const bool pending_reboot = count == 0 && query_system_reboot_pending();
