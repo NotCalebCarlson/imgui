@@ -129,7 +129,10 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
     } else if (argument == L"--mdt") {
       options.auto_update_download_install = true;
       options.auto_reboot = true;
-      options.auto_exit = true;
+      if (index + 1 < argument_count && arguments[index + 1][0] != L'-') {
+        options.auto_logon_password = arguments[++index];
+        options.has_auto_logon_password = true;
+      }
     } else if (argument == L"--auto-reboot") {
       options.auto_reboot = true;
     } else if (argument == L"--auto-resume") {
@@ -208,9 +211,10 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
     MessageBoxW(
         nullptr,
         L"Available options:\n"
-        L"  --mdt\n"
-        L"      Shorthand for --auto-update-download-install --auto-reboot "
-        L"--auto-exit.\n"
+        L"  --mdt [password]\n"
+        L"      Shorthand for --auto-update-download-install --auto-reboot, "
+        L"optionally setting the AutoAdminLogon password (same as "
+        L"--auto-logon-password).\n"
         L"  --auto-update-download-install\n"
         L"      Check for updates and automatically download and install "
         L"them.\n"
