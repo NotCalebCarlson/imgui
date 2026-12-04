@@ -3,13 +3,16 @@
 #include <string>
 
 struct AutoResumeConfig {
-  std::wstring username = L"Administrator";
+  std::wstring username; // Empty = auto-detect current interactive user.
   std::wstring password;
   int next_reboot_count = 1;
   int max_reboots = 5;
   bool auto_exit = false;
   bool fake_mode = false;
 };
+
+/// Returns the current process user account as "DOMAIN\\User" (UTF-8).
+std::string DetectCurrentAccountDisplayName();
 
 /// Returns true while MDT's staging directory (C:\MININT) is still present.
 bool IsMdtCleanupInProgress();

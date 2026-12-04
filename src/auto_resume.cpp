@@ -112,23 +112,100 @@ void DeleteRegistryValueIfPresent(HKEY key, const wchar_t *name) {
   }
 }
 
+void ResolveCurrentAccount(std::wstring &domain, std::wstring &username) {
+  domain.clear();
+  username.clear();
+
+  HANDLE token = nullptr;
+  if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    DWORD token_info_size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &token_info_size);
+    if (token_info_size > 0) {
+      std::vector<BYTE> buffer(token_info_size);
+      if (GetTokenInformation(token, TokenUser, buffer.data(), token_info_size,
+                              &token_info_size)) {
+        const auto *user = reinterpret_cast<const TOKEN_USER *>(buffer.data());
+        DWORD name_len = 0;
+        DWORD domain_len = 0;
+        SID_NAME_USE sid_use = SidTypeUnknown;
+        LookupAccountSidW(nullptr, user->User.Sid, nullptr, &name_len, nullptr,
+                          &domain_len, &sid_use);
+        if (name_len > 0) {
+          std::vector<wchar_t> name_buf(name_len);
+          std::vector<wchar_t> domain_buf(domain_len > 0 ? domain_len : 1);
+          if (LookupAccountSidW(nullptr, user->User.Sid, name_buf.data(),
+                                &name_len, domain_buf.data(), &domain_len,
+                                &sid_use)) {
+            username.assign(name_buf.data());
+            domain.assign(domain_buf.data());
+          }
+        }
+      }
+    }
+    CloseHandle(token);
+  }
+
+  if (username.empty()) {
+    DWORD len = 0;
+    GetUserNameW(nullptr, &len);
+    if (len > 0) {
+      std::vector<wchar_t> buf(len);
+      if (GetUserNameW(buf.data(), &len))
+        username.assign(buf.data());
+    }
+  }
+  if (username.empty())
+    username = L"Administrator";
+
+  if (domain.empty()) {
+    wchar_t computer_name[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD computer_len = MAX_COMPUTERNAME_LENGTH + 1;
+    domain = GetComputerNameW(computer_name, &computer_len) ? computer_name
+                                                            : L".";
+  }
+}
+
+void ResolveTargetAccount(const std::wstring &configured_username,
+                          std::wstring &domain, std::wstring &username) {
+  if (configured_username.empty()) {
+    ResolveCurrentAccount(domain, username);
+    return;
+  }
+
+  const size_t slash = configured_username.find(L'\\');
+  if (slash != std::wstring::npos && slash > 0 &&
+      slash + 1 < configured_username.size()) {
+    domain = configured_username.substr(0, slash);
+    username = configured_username.substr(slash + 1);
+    return;
+  }
+
+  wchar_t computer_name[MAX_COMPUTERNAME_LENGTH + 1]{};
+  DWORD computer_len = MAX_COMPUTERNAME_LENGTH + 1;
+  domain =
+      GetComputerNameW(computer_name, &computer_len) ? computer_name : L".";
+  username = configured_username;
+}
+
 std::wstring ResolveTargetUserSid(const std::wstring &username) {
-  DWORD sid_size = 0;
-  DWORD domain_size = 0;
-  SID_NAME_USE sid_type = SidTypeUnknown;
-  LookupAccountNameW(nullptr, username.c_str(), nullptr, &sid_size, nullptr,
-                     &domain_size, &sid_type);
-  if (sid_size > 0) {
-    std::vector<BYTE> sid_buffer(sid_size);
-    std::vector<wchar_t> domain_buffer(domain_size > 0 ? domain_size : 1);
-    if (LookupAccountNameW(nullptr, username.c_str(), sid_buffer.data(),
-                           &sid_size, domain_buffer.data(), &domain_size,
-                           &sid_type)) {
-      LPWSTR sid_string = nullptr;
-      if (ConvertSidToStringSidW(sid_buffer.data(), &sid_string)) {
-        std::wstring result(sid_string);
-        LocalFree(sid_string);
-        return result;
+  if (!username.empty()) {
+    DWORD sid_size = 0;
+    DWORD domain_size = 0;
+    SID_NAME_USE sid_type = SidTypeUnknown;
+    LookupAccountNameW(nullptr, username.c_str(), nullptr, &sid_size, nullptr,
+                       &domain_size, &sid_type);
+    if (sid_size > 0) {
+      std::vector<BYTE> sid_buffer(sid_size);
+      std::vector<wchar_t> domain_buffer(domain_size > 0 ? domain_size : 1);
+      if (LookupAccountNameW(nullptr, username.c_str(), sid_buffer.data(),
+                             &sid_size, domain_buffer.data(), &domain_size,
+                             &sid_type)) {
+        LPWSTR sid_string = nullptr;
+        if (ConvertSidToStringSidW(sid_buffer.data(), &sid_string)) {
+          std::wstring result(sid_string);
+          LocalFree(sid_string);
+          return result;
+        }
       }
     }
   }
@@ -233,12 +310,17 @@ std::wstring BuildTaskXml(const std::wstring &exe_path,
   args += L" --max-reboots " + std::to_wstring(config.max_reboots);
   if (config.auto_exit)
     args += L" --auto-exit";
-  if (!config.username.empty() && config.username != L"Administrator")
+  if (!config.username.empty())
     args += L" --auto-logon-user " + QuoteCommandLineArg(config.username);
+
+  std::wstring fallback_domain;
+  std::wstring fallback_user;
+  if (user_sid.empty())
+    ResolveTargetAccount(config.username, fallback_domain, fallback_user);
 
   const std::wstring user_id_element =
       user_sid.empty()
-          ? (L"<UserId>" + XmlEscape(config.username) + L"</UserId>")
+          ? (L"<UserId>" + XmlEscape(fallback_user) + L"</UserId>")
           : (L"<UserId>" + XmlEscape(user_sid) + L"</UserId>");
 
   return L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
@@ -321,6 +403,13 @@ bool WriteUtf16XmlFile(const std::wstring &path, const std::wstring &content,
 
 } // namespace
 
+std::string DetectCurrentAccountDisplayName() {
+  std::wstring domain;
+  std::wstring username;
+  ResolveCurrentAccount(domain, username);
+  return WideToUtf8(domain + L"\\" + username);
+}
+
 bool IsMdtCleanupInProgress() {
   const DWORD attrs = GetFileAttributesW(kMdtStagingDir);
   return attrs != INVALID_FILE_ATTRIBUTES &&
@@ -341,15 +430,13 @@ bool ConfigureAutoAdminLogon(const std::wstring &username,
     return false;
   }
 
-  wchar_t computer_name[MAX_COMPUTERNAME_LENGTH + 1]{};
-  DWORD computer_len = MAX_COMPUTERNAME_LENGTH + 1;
-  std::wstring domain = L".";
-  if (GetComputerNameW(computer_name, &computer_len))
-    domain = computer_name;
+  std::wstring domain;
+  std::wstring target_user;
+  ResolveTargetAccount(username, domain, target_user);
 
   const bool ok =
       SetRegistryString(key, L"AutoAdminLogon", L"1", error) &&
-      SetRegistryString(key, L"DefaultUserName", username, error) &&
+      SetRegistryString(key, L"DefaultUserName", target_user, error) &&
       SetRegistryString(key, L"DefaultDomainName", domain, error) &&
       SetRegistryString(key, L"DefaultPassword", password, error);
 
@@ -363,7 +450,7 @@ bool ConfigureAutoAdminLogon(const std::wstring &username,
   if (ok) {
     application_log.append(std::format(
         "[AutoResume] Configured AutoAdminLogon for '{}\\{}'.\n",
-        WideToUtf8(domain), WideToUtf8(username)));
+        WideToUtf8(domain), WideToUtf8(target_user)));
   }
   return ok;
 }
@@ -518,11 +605,14 @@ bool TriggerSystemReboot(std::string &error) {
 bool PrepareAndTriggerAutoReboot(const AutoResumeConfig &config,
                                  std::string &error) {
   if (config.fake_mode) {
+    std::wstring domain;
+    std::wstring target_user;
+    ResolveTargetAccount(config.username, domain, target_user);
     application_log.append(std::format(
         "[AutoResume] [Fake mode] Would register ONLOGON Scheduled Task '{}' "
-        "(reboot {}/{}), configure AutoAdminLogon for '{}', and reboot.\n",
+        "(reboot {}/{}), configure AutoAdminLogon for '{}\\{}', and reboot.\n",
         WideToUtf8(kTaskName), config.next_reboot_count, config.max_reboots,
-        WideToUtf8(config.username)));
+        WideToUtf8(domain), WideToUtf8(target_user)));
     return true;
   }
 

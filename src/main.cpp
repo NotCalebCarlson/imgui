@@ -206,7 +206,7 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         L"  --auto-exit\n"
         L"      Exit automatically when finished and no restart is required.\n"
         L"  --auto-logon-user <name>\n"
-        L"      Account used for AutoAdminLogon (default: Administrator).\n"
+        L"      Account used for AutoAdminLogon (default: current user).\n"
         L"  --max-reboots <count>\n"
         L"      Maximum automatic reboots before stopping (default: 5).\n"
         L"  --scale <factor>\n"

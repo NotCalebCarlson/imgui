@@ -856,6 +856,11 @@ void StartAutomaticTasks(const StartupOptions &options) {
   g_log_expanded = !options.auto_update_download_install;
 
   update_manager.set_fake_mode(fake_mode, options.auto_resume);
+  if (options.auto_reboot && options.auto_logon_user.empty()) {
+    application_log.append(std::format(
+        "[Startup] Auto-resume target account: {}.\n",
+        DetectCurrentAccountDisplayName()));
+  }
   if (options.auto_resume) {
     application_log.append(std::format(
         "[Startup] Resumed after reboot (reboot {}/{}).\n",
