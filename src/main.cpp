@@ -4,6 +4,7 @@
 #include "ui.h"
 #include "roboto_font.h"
 #include <d3d11.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -99,6 +100,18 @@ bool ParseNonNegativeInt(const wchar_t *text, int &value) {
   return true;
 }
 
+bool ParseUiScale(const wchar_t *text, float &value) {
+  if (text == nullptr || *text == L'\0')
+    return false;
+  wchar_t *end = nullptr;
+  const float parsed = std::wcstof(text, &end);
+  if (end == text || *end != L'\0' || !std::isfinite(parsed) ||
+      parsed < 0.5f || parsed > 3.0f)
+    return false;
+  value = parsed;
+  return true;
+}
+
 ArgumentParseResult ParseCommandLine(StartupOptions &options) {
   int argument_count = 0;
   LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
@@ -147,6 +160,16 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         break;
       }
       options.auto_logon_user = arguments[++index];
+    } else if (argument == L"--scale") {
+      if (index + 1 >= argument_count ||
+          !ParseUiScale(arguments[index + 1], options.ui_scale)) {
+        MessageBoxW(nullptr,
+                    L"--scale requires a number between 0.5 and 3.0.",
+                    L"Driver Installer", MB_OK | MB_ICONERROR);
+        result = ArgumentParseResult::error;
+        break;
+      }
+      ++index;
     } else if (argument == L"--fake") {
       options.fake_mode = true;
     } else if (argument == L"--console") {
@@ -186,6 +209,8 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         L"      Account used for AutoAdminLogon (default: Administrator).\n"
         L"  --max-reboots <count>\n"
         L"      Maximum automatic reboots before stopping (default: 5).\n"
+        L"  --scale <factor>\n"
+        L"      Scale the UI size (0.5 to 3.0, default: 0.85).\n"
         L"  --fake\n"
         L"      Use simulated hardware and updates; no real checks, "
         L"installations, registry writes, or reboots are performed.\n"
@@ -205,6 +230,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     const ArgumentParseResult argument_result = ParseCommandLine(startup_options);
     if (argument_result != ArgumentParseResult::success)
         return argument_result == ArgumentParseResult::help ? 0 : 2;
+    g_UiScale = startup_options.ui_scale;
 
     if (startup_options.show_console) {
         if (!application_log.enable_console_output()) {
@@ -220,7 +246,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance, nullptr, nullptr, nullptr, nullptr, L"DriverInstallerClass", nullptr };
     ::RegisterClassExW(&wc);
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver & Windows Updater", WS_OVERLAPPEDWINDOW, 100, 100, 760, 820, nullptr, nullptr, wc.hInstance, nullptr);
+    const int window_width = static_cast<int>(std::lround(760.0f * g_UiScale));
+    const int window_height = static_cast<int>(std::lround(820.0f * g_UiScale));
+    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver & Windows Updater", WS_OVERLAPPEDWINDOW, 100, 100, window_width, window_height, nullptr, nullptr, wc.hInstance, nullptr);
 
     if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
@@ -237,8 +265,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     ApplyUITheme();
 
     ImGuiIO& io = GetIO();
-    g_FontRegular = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 20.0f);
-    g_FontLarge = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 30.0f);
+    g_FontRegular = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 20.0f * g_UiScale);
+    g_FontLarge = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 30.0f * g_UiScale);
 
     io.IniFilename = nullptr;
 
