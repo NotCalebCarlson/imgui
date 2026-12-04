@@ -12,6 +12,7 @@ const cpp_sources = [_][]const u8{
     "src/hardware.cpp",
     "src/update.cpp",
     "src/auto_resume.cpp",
+    "src/activation.cpp",
 
     imgui ++ "imgui.cpp",
     imgui ++ "imgui_draw.cpp",

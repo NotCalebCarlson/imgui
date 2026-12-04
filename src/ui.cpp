@@ -6,6 +6,7 @@
 
 #include "imgui.h"
 
+#include "activation.h"
 #include "auto_resume.h"
 #include "hardware.h"
 #include "log.h"
@@ -21,6 +22,7 @@ ImFont *g_FontLarge = nullptr;
 float g_UiScale = kDefaultUiScale;
 HardwareMonitor hardware_monitor;
 UpdateManager update_manager;
+ActivationManager activation_manager;
 bool fake_mode = false;
 StartupOptions g_startup_options;
 
@@ -97,6 +99,7 @@ void ExecuteAutoReboot() {
   config.next_reboot_count = g_startup_options.reboot_count + 1;
   config.max_reboots = g_startup_options.max_reboots;
   config.auto_exit = g_startup_options.auto_exit;
+  config.auto_activate = g_startup_options.auto_activate_windows;
   config.fake_mode = g_startup_options.fake_mode;
 
   std::string error;
@@ -354,8 +357,11 @@ void RenderHardwareSpecs(bool use_fake_data) {
       if (ColoredButton(action_label, kColRed, kColRedHover, kColRedActive))
         hardware_monitor.request_stop();
     } else {
-      if (Button(action_label))
+      if (Button(action_label)) {
         hardware_monitor.start();
+        activation_manager.check_status(
+            g_startup_options.auto_activate_windows);
+      }
     }
     EndDisabled();
 
@@ -419,6 +425,32 @@ void RenderHardwareSpecs(bool use_fake_data) {
                     running);
       RenderSpecRow("Bluetooth",
                     data.searched_for_bluetooth ? data.bluetooth : "", running);
+
+      const ActivationSnapshot activation = activation_manager.snapshot();
+      TableNextRow();
+      TableNextColumn();
+      PushStyleColor(ImGuiCol_Text, kColTextMuted);
+      TextUnformatted("Windows Activation");
+      PopStyleColor();
+      TableNextColumn();
+      ImVec4 activation_color = kColTextMuted;
+      if (activation.state == ActivationState::activated)
+        activation_color = kColGreen;
+      else if (activation.state == ActivationState::not_activated)
+        activation_color = kColAmber;
+      else if (activation.state == ActivationState::error)
+        activation_color = kColRed;
+
+      std::string activation_label = activation.status_text;
+      if (!activation.edition.empty())
+        activation_label += " (" + activation.edition + ")";
+      TextColored(activation_color, "%s", activation_label.c_str());
+      if (activation.state == ActivationState::not_activated ||
+          activation.state == ActivationState::error) {
+        SameLine();
+        if (SmallButton("Activate"))
+          activation_manager.activate();
+      }
 
       EndTable();
     }
@@ -603,7 +635,7 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       } else {
         const std::string label = std::format("{}%", update_state.progress);
         ProgressBar(static_cast<float>(update_state.progress) / 100.0f,
-                    ImVec2(-FLT_MIN, ScalePx(18.0f)), label.c_str());
+                    ImVec2(-FLT_MIN, 0.0f), label.c_str());
       }
       PopStyleColor();
       Spacing();
@@ -646,7 +678,7 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       const float header_height =
           GetTextLineHeight() + style.CellPadding.y * 2.0f;
       const float row_height =
-          GetTextLineHeightWithSpacing() * 1.35f + style.CellPadding.y * 2.0f;
+          GetFrameHeight() + style.CellPadding.y * 2.0f;
       const float list_height =
           cap_height
               ? (header_height +
@@ -679,7 +711,10 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
                     : 0;
             TableNextRow();
             TableNextColumn();
-            TextWrapped("%s", update_state.updates[index].c_str());
+            AlignTextToFramePadding();
+            TextUnformatted(update_state.updates[index].c_str());
+            if (IsItemHovered(ImGuiHoveredFlags_DelayShort))
+              SetTooltip("%s", update_state.updates[index].c_str());
 
             TableNextColumn();
             PushID(static_cast<int>(index));
@@ -691,12 +726,13 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
                                          ? -1.0f * static_cast<float>(GetTime())
                                          : static_cast<float>(progress) / 100.0f;
               PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
-              ProgressBar(fraction, ImVec2(-FLT_MIN, ScalePx(16.0f)),
-                          label.c_str());
+              ProgressBar(fraction, ImVec2(-FLT_MIN, 0.0f), label.c_str());
               PopStyleColor();
             } else if (progress == 100) {
+              AlignTextToFramePadding();
               TextColored(kColGreen, "Downloaded");
             } else {
+              AlignTextToFramePadding();
               PushStyleColor(ImGuiCol_Text, kColTextMuted);
               TextUnformatted("Pending");
               PopStyleColor();
@@ -860,6 +896,8 @@ void StartAutomaticTasks(const StartupOptions &options) {
   g_log_expanded = !options.auto_update_download_install;
 
   update_manager.set_fake_mode(fake_mode, options.auto_resume);
+  activation_manager.set_fake_mode(fake_mode);
+  activation_manager.check_status(options.auto_activate_windows);
   if (options.auto_reboot && options.auto_logon_user.empty()) {
     application_log.append(std::format(
         "[Startup] Auto-resume target account: {}.\n",

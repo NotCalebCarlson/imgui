@@ -375,6 +375,8 @@ std::wstring BuildTaskXml(const std::wstring &exe_path,
   args += L" --max-reboots " + std::to_wstring(config.max_reboots);
   if (config.auto_exit)
     args += L" --auto-exit";
+  if (config.auto_activate)
+    args += L" --auto-activate";
   if (!config.username.empty())
     args += L" --auto-logon-user " + QuoteCommandLineArg(config.username);
 

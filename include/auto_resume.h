@@ -9,6 +9,7 @@ struct AutoResumeConfig {
   int next_reboot_count = 1;
   int max_reboots = 5;
   bool auto_exit = false;
+  bool auto_activate = false;
   bool fake_mode = false;
 };
 

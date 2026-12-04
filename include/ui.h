@@ -14,6 +14,7 @@ struct StartupOptions {
   bool auto_reboot = false;
   bool auto_resume = false;
   bool auto_exit = false;
+  bool auto_activate_windows = false;
   bool fake_mode = false;
   bool show_console = false;
   bool show_demo = false;
