@@ -19,6 +19,7 @@ struct UpdateSnapshot {
   UpdateTaskState operation = UpdateTaskState::idle;
   std::string message;
   int progress = 0;
+  bool reboot_required = false;
   std::vector<std::string> updates;
   std::vector<int> download_progress;
   struct Eula {
@@ -43,7 +44,7 @@ public:
   void check_for_updates(bool install_when_found = false);
   void install_all_updates();
   void cancel();
-  void set_fake_mode(bool enabled);
+  void set_fake_mode(bool enabled, bool simulate_resumed = false);
   UpdateSnapshot snapshot() const;
   std::string elapsed() const;
 };

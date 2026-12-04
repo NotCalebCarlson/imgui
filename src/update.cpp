@@ -166,6 +166,7 @@ public:
       snapshot = {UpdateTaskState::searching,
                   "Searching Windows Update for software and driver updates...",
                   0,
+                  false,
                   {},
                   {},
                   {}};
@@ -209,9 +210,10 @@ public:
       log_event(std::format("Cancellation requested while {}.", operation));
   }
 
-  void set_fake_mode(bool enabled) {
+  void set_fake_mode(bool enabled, bool simulate_resumed) {
     std::lock_guard lock(mutex);
     fake_mode = enabled;
+    fake_resumed = simulate_resumed;
   }
 
   UpdateSnapshot snapshot_copy() const {
@@ -255,13 +257,14 @@ private:
   }
 
   void set_status(UpdateTaskState operation, std::string message,
-                  int progress = 0) {
+                  int progress = 0, bool reboot_needed = false) {
     const std::string log_message = message;
     {
       std::lock_guard lock(mutex);
       snapshot.operation = operation;
       snapshot.message = std::move(message);
       snapshot.progress = progress;
+      snapshot.reboot_required = reboot_needed;
       if (operation == UpdateTaskState::failed ||
           operation == UpdateTaskState::cancelled)
         auto_install_after_search = false;
@@ -305,15 +308,21 @@ private:
     snapshot.accepted_eulas = std::move(eulas);
   }
 
-  void finish_search(LONG count) {
+  void finish_search(LONG count, bool pending_reboot = false) {
     bool schedule_install = false;
     {
       std::lock_guard lock(mutex);
       snapshot.operation =
           count == 0 ? UpdateTaskState::completed : UpdateTaskState::ready;
-      snapshot.message =
-          count == 0 ? "No available updates were found."
-                     : std::format("Found {} available update(s).", count);
+      snapshot.reboot_required = (count == 0 && pending_reboot);
+      if (count == 0) {
+        snapshot.message =
+            pending_reboot
+                ? "No available updates were found, but a restart is pending."
+                : "No available updates were found.";
+      } else {
+        snapshot.message = std::format("Found {} available update(s).", count);
+      }
       snapshot.progress = 0;
       schedule_install = auto_install_after_search && count > 0;
       auto_install_after_search = false;
@@ -325,7 +334,9 @@ private:
     }
 
     if (count == 0) {
-      log_event("Search completed; no applicable updates were found.");
+      log_event(pending_reboot
+                    ? "Search completed; no updates found, but a restart is pending."
+                    : "Search completed; no applicable updates were found.");
     } else {
       log_event(
           std::format("Search completed; {} update(s) are available.", count));
@@ -441,6 +452,23 @@ private:
       CoUninitialize();
   }
 
+  bool query_system_reboot_pending() const {
+    CLSID sys_info_class{};
+    if (FAILED(CLSIDFromProgID(L"Microsoft.Update.SystemInfo", &sys_info_class)))
+      return false;
+
+    ComPtr<ISystemInformation> sys_info;
+    if (FAILED(CoCreateInstance(sys_info_class, nullptr, CLSCTX_INPROC_SERVER,
+                                __uuidof(ISystemInformation),
+                                reinterpret_cast<void **>(sys_info.put()))))
+      return false;
+
+    VARIANT_BOOL reboot_pending = VARIANT_FALSE;
+    if (FAILED(sys_info->get_RebootRequired(&reboot_pending)))
+      return false;
+    return reboot_pending == VARIANT_TRUE;
+  }
+
   void simulate_search() {
     log_event("Starting simulated update search.");
     for (int step = 1; step <= 8; ++step) {
@@ -450,6 +478,19 @@ private:
         return;
       }
       set_progress("Searching for updates...", step * 12);
+    }
+
+    bool resumed = false;
+    {
+      std::lock_guard lock(mutex);
+      resumed = fake_resumed;
+    }
+
+    if (resumed) {
+      set_updates({});
+      set_accepted_eulas({});
+      finish_search(0, false);
+      return;
     }
 
     std::vector<std::string> titles{
@@ -521,8 +562,9 @@ private:
     }
 
     set_status(UpdateTaskState::completed,
-               "Simulated updates installed successfully.", 100);
-    log_event("Simulated updates installed successfully.");
+               "Simulated updates installed successfully. A restart is required.",
+               100, true);
+    log_event("Simulated updates installed successfully. A restart is required.");
   }
 
   void search_updates() {
@@ -677,7 +719,8 @@ private:
 
     set_updates(std::move(titles));
     set_accepted_eulas(std::move(accepted_eulas));
-    finish_search(count);
+    const bool pending_reboot = count == 0 && query_system_reboot_pending();
+    finish_search(count, pending_reboot);
   }
 
   bool wait_for_download(IDownloadJob *job) {
@@ -921,6 +964,16 @@ private:
                                  installation_callback.get(), install_state,
                                  install_job.put());
     if (FAILED(hr)) {
+      const bool blocked_by_reboot =
+          hr == static_cast<HRESULT>(0x80240016) ||
+          query_system_reboot_pending();
+      if (blocked_by_reboot) {
+        set_status(UpdateTaskState::completed,
+                   "A pending restart is blocking update installation.", 100,
+                   true);
+        log_event("Installation requires a pending system restart first.");
+        return;
+      }
       set_status(UpdateTaskState::failed,
                  FormatHresult("Starting update installation", hr));
       return;
@@ -960,20 +1013,27 @@ private:
                  FormatHresult("Checking restart requirement", hr));
       return;
     }
+    const bool needs_reboot =
+        reboot_required == VARIANT_TRUE ||
+        (install_code == orcFailed && query_system_reboot_pending());
     std::string message;
     if (install_code == orcSucceeded) {
       message = "Updates installed successfully.";
     } else if (install_code == orcSucceededWithErrors) {
       message = "Updates installed with some errors.";
+    } else if (needs_reboot) {
+      message = "A pending restart is blocking update installation.";
     } else {
       message = "Update installation did not succeed.";
     }
-    if (reboot_required == VARIANT_TRUE)
+    if (needs_reboot && install_code != orcFailed)
       message += " A restart is required.";
-    set_status(install_code == orcFailed ? UpdateTaskState::failed
-                                         : UpdateTaskState::completed,
-               message, 100);
-    if (install_code != orcFailed)
+    const UpdateTaskState final_state =
+        (install_code == orcFailed && !needs_reboot)
+            ? UpdateTaskState::failed
+            : UpdateTaskState::completed;
+    set_status(final_state, message, 100, needs_reboot);
+    if (final_state == UpdateTaskState::completed)
       log_event(message);
   }
 
@@ -983,6 +1043,7 @@ private:
   bool stopping = false;
   bool cancel_requested = false;
   bool fake_mode = false;
+  bool fake_resumed = false;
   bool com_initialized = false;
   bool auto_install_after_search = false;
   Command command = Command::none;
@@ -1004,7 +1065,9 @@ void UpdateManager::install_all_updates() { impl->install_all_updates(); }
 
 void UpdateManager::cancel() { impl->cancel(); }
 
-void UpdateManager::set_fake_mode(bool enabled) { impl->set_fake_mode(enabled); }
+void UpdateManager::set_fake_mode(bool enabled, bool simulate_resumed) {
+  impl->set_fake_mode(enabled, simulate_resumed);
+}
 
 UpdateSnapshot UpdateManager::snapshot() const { return impl->snapshot_copy(); }
 

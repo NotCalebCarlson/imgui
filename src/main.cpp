@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <exception>
 #include <shellapi.h>
 #include <tchar.h>
@@ -87,6 +88,17 @@ LONG WINAPI HandleUnhandledException(EXCEPTION_POINTERS *exception_info) {
 
 enum class ArgumentParseResult { success, help, error };
 
+bool ParseNonNegativeInt(const wchar_t *text, int &value) {
+  if (text == nullptr || *text == L'\0')
+    return false;
+  wchar_t *end = nullptr;
+  const long parsed = std::wcstol(text, &end, 10);
+  if (end == text || *end != L'\0' || parsed < 0 || parsed > 1000)
+    return false;
+  value = static_cast<int>(parsed);
+  return true;
+}
+
 ArgumentParseResult ParseCommandLine(StartupOptions &options) {
   int argument_count = 0;
   LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
@@ -101,8 +113,46 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
     const std::wstring_view argument(arguments[index]);
     if (argument == L"--auto-update-download-install") {
       options.auto_update_download_install = true;
+    } else if (argument == L"--auto-reboot") {
+      options.auto_reboot = true;
+    } else if (argument == L"--auto-resume") {
+      options.auto_resume = true;
+    } else if (argument == L"--auto-exit") {
+      options.auto_exit = true;
+    } else if (argument == L"--reboot-count") {
+      if (index + 1 >= argument_count ||
+          !ParseNonNegativeInt(arguments[index + 1], options.reboot_count)) {
+        MessageBoxW(nullptr,
+                    L"--reboot-count requires a non-negative integer value.",
+                    L"Driver Installer", MB_OK | MB_ICONERROR);
+        result = ArgumentParseResult::error;
+        break;
+      }
+      ++index;
+    } else if (argument == L"--max-reboots") {
+      if (index + 1 >= argument_count ||
+          !ParseNonNegativeInt(arguments[index + 1], options.max_reboots)) {
+        MessageBoxW(nullptr,
+                    L"--max-reboots requires a non-negative integer value.",
+                    L"Driver Installer", MB_OK | MB_ICONERROR);
+        result = ArgumentParseResult::error;
+        break;
+      }
+      ++index;
+    } else if (argument == L"--auto-logon-user") {
+      if (index + 1 >= argument_count || arguments[index + 1][0] == L'\0') {
+        MessageBoxW(nullptr, L"--auto-logon-user requires a username.",
+                    L"Driver Installer", MB_OK | MB_ICONERROR);
+        result = ArgumentParseResult::error;
+        break;
+      }
+      options.auto_logon_user = arguments[++index];
     } else if (argument == L"--fake") {
       options.fake_mode = true;
+    } else if (argument == L"--console") {
+      options.show_console = true;
+    } else if (argument == L"--demo") {
+      options.show_demo = true;
     } else if (argument == L"--help" || argument == L"-h") {
       result = ArgumentParseResult::help;
       break;
@@ -124,9 +174,25 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         L"  --auto-update-download-install\n"
         L"      Check for updates and automatically download and install "
         L"them.\n"
+        L"  --auto-reboot\n"
+        L"      When a restart is required, register an elevated ONLOGON "
+        L"Scheduled Task, enable AutoAdminLogon, and reboot automatically.\n"
+        L"  --auto-resume\n"
+        L"      Marks a resumed post-reboot run; cleans up AutoAdminLogon and "
+        L"the Scheduled Task once no updates or restarts remain.\n"
+        L"  --auto-exit\n"
+        L"      Exit automatically when finished and no restart is required.\n"
+        L"  --auto-logon-user <name>\n"
+        L"      Account used for AutoAdminLogon (default: Administrator).\n"
+        L"  --max-reboots <count>\n"
+        L"      Maximum automatic reboots before stopping (default: 5).\n"
         L"  --fake\n"
-        L"      Use simulated hardware and updates; no real checks or "
-        L"installations are performed.\n"
+        L"      Use simulated hardware and updates; no real checks, "
+        L"installations, registry writes, or reboots are performed.\n"
+        L"  --console\n"
+        L"      Open a diagnostic console window alongside the GUI.\n"
+        L"  --demo\n"
+        L"      Show the Dear ImGui demo window.\n"
         L"  --help, -h\n"
         L"      Show this help.",
         L"Driver Installer", MB_OK | MB_ICONINFORMATION);
@@ -135,24 +201,26 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
-    if (!application_log.enable_console_output()) {
-        MessageBoxW(nullptr, L"Could not initialize diagnostic console output.",
-                    L"Driver Installer", MB_OK | MB_ICONERROR);
-        return 1;
-    }
-    SetUnhandledExceptionFilter(HandleUnhandledException);
-    std::set_terminate(HandleTerminate);
-    application_log.append("[Startup] Diagnostic console initialized.\n");
-
     StartupOptions startup_options;
     const ArgumentParseResult argument_result = ParseCommandLine(startup_options);
     if (argument_result != ArgumentParseResult::success)
         return argument_result == ArgumentParseResult::help ? 0 : 2;
 
+    if (startup_options.show_console) {
+        if (!application_log.enable_console_output()) {
+            MessageBoxW(nullptr, L"Could not initialize diagnostic console output.",
+                        L"Driver Installer", MB_OK | MB_ICONERROR);
+            return 1;
+        }
+        application_log.append("[Startup] Diagnostic console initialized.\n");
+    }
+    SetUnhandledExceptionFilter(HandleUnhandledException);
+    std::set_terminate(HandleTerminate);
+
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance, nullptr, nullptr, nullptr, nullptr, L"DriverInstallerClass", nullptr };
     ::RegisterClassExW(&wc);
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver Installer", WS_OVERLAPPEDWINDOW, 100, 100, 700, 800, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver & Windows Updater", WS_OVERLAPPEDWINDOW, 100, 100, 760, 820, nullptr, nullptr, wc.hInstance, nullptr);
 
     if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
@@ -166,6 +234,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     IMGUI_CHECKVERSION();
     CreateContext();
     StyleColorsDark();
+    ApplyUITheme();
 
     ImGuiIO& io = GetIO();
     g_FontRegular = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 20.0f);
@@ -194,15 +263,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         NewFrame();
 
         RenderUI();
-        ShowDemoWindow();
+        if (startup_options.show_demo)
+            ShowDemoWindow();
 
         Render();
-        const float clear_color[4] = { 0.10f, 0.10f, 0.12f, 1.00f };
+        const float clear_color[4] = { 0.086f, 0.094f, 0.114f, 1.00f };
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
         ImGui_ImplDX11_RenderDrawData(GetDrawData());
 
         g_pSwapChain->Present(1, 0);
+        if (ShouldQuitApplication())
+            done = true;
     }
 
     CleanupUI();
