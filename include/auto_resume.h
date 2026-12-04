@@ -5,6 +5,7 @@
 struct AutoResumeConfig {
   std::wstring username; // Empty = auto-detect current interactive user.
   std::wstring password;
+  bool preserve_existing_password = false;
   int next_reboot_count = 1;
   int max_reboots = 5;
   bool auto_exit = false;
@@ -18,8 +19,10 @@ std::string DetectCurrentAccountDisplayName();
 bool IsMdtCleanupInProgress();
 
 /// Enables Windows AutoAdminLogon under HKLM\...\Winlogon for the target user.
+/// Non-empty passwords are stored in the LSA private data store (DefaultPassword).
 bool ConfigureAutoAdminLogon(const std::wstring &username,
                              const std::wstring &password,
+                             bool preserve_existing_password,
                              std::string &error);
 
 /// Disables AutoAdminLogon and removes stored password/count values.

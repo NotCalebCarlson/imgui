@@ -1,8 +1,10 @@
 #include "auto_resume.h"
 
 #include <windows.h>
+#include <ntsecapi.h>
 #include <sddl.h>
 
+#include <cwchar>
 #include <format>
 #include <string>
 #include <vector>
@@ -15,6 +17,7 @@ constexpr wchar_t kWinlogonSubkey[] =
     L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
 constexpr wchar_t kTaskName[] = L"DriverInstallerAutoResume";
 constexpr wchar_t kMdtStagingDir[] = L"C:\\MININT";
+constexpr wchar_t kLsaDefaultPasswordKey[] = L"DefaultPassword";
 
 std::string WideToUtf8(const std::wstring &text) {
   if (text.empty())
@@ -32,6 +35,68 @@ std::string WideToUtf8(const std::wstring &text) {
 
 std::string FormatWin32Error(const char *action, DWORD error_code) {
   return std::format("{} failed (Windows error {}).", action, error_code);
+}
+
+LSA_UNICODE_STRING MakeLsaUnicodeString(const wchar_t *text,
+                                        std::size_t char_len) {
+  LSA_UNICODE_STRING str{};
+  str.Buffer = const_cast<PWSTR>(text);
+  str.Length = static_cast<USHORT>(char_len * sizeof(wchar_t));
+  str.MaximumLength =
+      static_cast<USHORT>((char_len + 1) * sizeof(wchar_t));
+  return str;
+}
+
+bool StoreLsaDefaultPassword(const std::wstring &password, std::string &error) {
+  LSA_OBJECT_ATTRIBUTES attrs{};
+  LSA_HANDLE policy = nullptr;
+  NTSTATUS status = LsaOpenPolicy(nullptr, &attrs, POLICY_CREATE_SECRET, &policy);
+  if (status != 0) {
+    error = FormatWin32Error("Opening LSA policy",
+                             LsaNtStatusToWinError(status));
+    return false;
+  }
+
+  LSA_UNICODE_STRING key =
+      MakeLsaUnicodeString(kLsaDefaultPasswordKey,
+                           std::wcslen(kLsaDefaultPasswordKey));
+  LSA_UNICODE_STRING secret =
+      MakeLsaUnicodeString(password.c_str(), password.size());
+  status = LsaStorePrivateData(policy, &key, &secret);
+  LsaClose(policy);
+
+  if (status != 0) {
+    error = FormatWin32Error("Storing LSA DefaultPassword secret",
+                             LsaNtStatusToWinError(status));
+    return false;
+  }
+  return true;
+}
+
+bool DeleteLsaDefaultPassword(std::string &error) {
+  LSA_OBJECT_ATTRIBUTES attrs{};
+  LSA_HANDLE policy = nullptr;
+  NTSTATUS status = LsaOpenPolicy(nullptr, &attrs, POLICY_CREATE_SECRET, &policy);
+  if (status != 0) {
+    error = FormatWin32Error("Opening LSA policy",
+                             LsaNtStatusToWinError(status));
+    return false;
+  }
+
+  LSA_UNICODE_STRING key =
+      MakeLsaUnicodeString(kLsaDefaultPasswordKey,
+                           std::wcslen(kLsaDefaultPasswordKey));
+  status = LsaStorePrivateData(policy, &key, nullptr);
+  LsaClose(policy);
+
+  if (status != 0) {
+    const DWORD win_err = LsaNtStatusToWinError(status);
+    if (win_err != ERROR_FILE_NOT_FOUND) {
+      error = FormatWin32Error("Removing LSA DefaultPassword secret", win_err);
+      return false;
+    }
+  }
+  return true;
 }
 
 std::wstring XmlEscape(const std::wstring &value) {
@@ -418,6 +483,7 @@ bool IsMdtCleanupInProgress() {
 
 bool ConfigureAutoAdminLogon(const std::wstring &username,
                              const std::wstring &password,
+                             bool preserve_existing_password,
                              std::string &error) {
   HKEY key = nullptr;
   const LSTATUS open_status = RegCreateKeyExW(
@@ -434,11 +500,25 @@ bool ConfigureAutoAdminLogon(const std::wstring &username,
   std::wstring target_user;
   ResolveTargetAccount(username, domain, target_user);
 
-  const bool ok =
+  bool ok =
       SetRegistryString(key, L"AutoAdminLogon", L"1", error) &&
       SetRegistryString(key, L"DefaultUserName", target_user, error) &&
-      SetRegistryString(key, L"DefaultDomainName", domain, error) &&
-      SetRegistryString(key, L"DefaultPassword", password, error);
+      SetRegistryString(key, L"DefaultDomainName", domain, error);
+
+  if (ok && !preserve_existing_password) {
+    if (!password.empty()) {
+      // Store non-empty passwords in LSA private data rather than plaintext registry.
+      DeleteRegistryValueIfPresent(key, L"DefaultPassword");
+      ok = StoreLsaDefaultPassword(password, error);
+    } else {
+      std::string lsa_err;
+      if (!DeleteLsaDefaultPassword(lsa_err)) {
+        application_log.append(
+            std::format("[AutoResume] [Warning] {}\n", lsa_err));
+      }
+      ok = SetRegistryString(key, L"DefaultPassword", L"", error);
+    }
+  }
 
   if (ok) {
     // Clear any leftover AutoLogonCount (e.g. from MDT) so Windows does not
@@ -448,36 +528,53 @@ bool ConfigureAutoAdminLogon(const std::wstring &username,
 
   RegCloseKey(key);
   if (ok) {
+    const char *cred_note =
+        preserve_existing_password
+            ? "preserving existing stored credentials"
+            : (password.empty() ? "blank password" : "LSA secret");
     application_log.append(std::format(
-        "[AutoResume] Configured AutoAdminLogon for '{}\\{}'.\n",
-        WideToUtf8(domain), WideToUtf8(target_user)));
+        "[AutoResume] Configured AutoAdminLogon for '{}\\{}' ({}).\n",
+        WideToUtf8(domain), WideToUtf8(target_user), cred_note));
   }
   return ok;
 }
 
 bool ClearAutoAdminLogon(std::string &error) {
+  std::string lsa_err;
+  const bool lsa_ok = DeleteLsaDefaultPassword(lsa_err);
+
   HKEY key = nullptr;
   const LSTATUS open_status =
       RegOpenKeyExW(HKEY_LOCAL_MACHINE, kWinlogonSubkey, 0,
                     KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
-  if (open_status == ERROR_FILE_NOT_FOUND)
+  if (open_status == ERROR_FILE_NOT_FOUND) {
+    if (!lsa_ok) {
+      error = lsa_err;
+      return false;
+    }
     return true;
+  }
   if (open_status != ERROR_SUCCESS) {
     error = FormatWin32Error("Opening Winlogon registry key",
                              static_cast<DWORD>(open_status));
     return false;
   }
 
-  const bool ok = SetRegistryString(key, L"AutoAdminLogon", L"0", error);
+  const bool reg_ok = SetRegistryString(key, L"AutoAdminLogon", L"0", error);
   DeleteRegistryValueIfPresent(key, L"DefaultPassword");
   DeleteRegistryValueIfPresent(key, L"AutoLogonCount");
   RegCloseKey(key);
 
-  if (ok) {
-    application_log.append(
-        "[AutoResume] Disabled AutoAdminLogon and removed stored credentials.\n");
+  if (!reg_ok)
+    return false;
+  if (!lsa_ok) {
+    error = lsa_err;
+    return false;
   }
-  return ok;
+
+  application_log.append(
+      "[AutoResume] Disabled AutoAdminLogon and removed stored credentials.\n");
+  return true;
 }
 
 bool RegisterResumeScheduledTask(const AutoResumeConfig &config,
@@ -619,7 +716,8 @@ bool PrepareAndTriggerAutoReboot(const AutoResumeConfig &config,
   if (!RegisterResumeScheduledTask(config, error))
     return false;
 
-  if (!ConfigureAutoAdminLogon(config.username, config.password, error)) {
+  if (!ConfigureAutoAdminLogon(config.username, config.password,
+                               config.preserve_existing_password, error)) {
     std::string rollback_err;
     DeleteResumeScheduledTask(rollback_err);
     return false;

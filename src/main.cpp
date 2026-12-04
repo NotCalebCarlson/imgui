@@ -160,6 +160,16 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         break;
       }
       options.auto_logon_user = arguments[++index];
+    } else if (argument == L"--auto-logon-password") {
+      if (index + 1 >= argument_count) {
+        MessageBoxW(nullptr,
+                    L"--auto-logon-password requires a password argument.",
+                    L"Driver Installer", MB_OK | MB_ICONERROR);
+        result = ArgumentParseResult::error;
+        break;
+      }
+      options.auto_logon_password = arguments[++index];
+      options.has_auto_logon_password = true;
     } else if (argument == L"--scale") {
       if (index + 1 >= argument_count ||
           !ParseUiScale(arguments[index + 1], options.ui_scale)) {
@@ -207,6 +217,9 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
         L"      Exit automatically when finished and no restart is required.\n"
         L"  --auto-logon-user <name>\n"
         L"      Account used for AutoAdminLogon (default: current user).\n"
+        L"  --auto-logon-password <password>\n"
+        L"      Password stored in LSA private data for AutoAdminLogon "
+        L"(default: blank).\n"
         L"  --max-reboots <count>\n"
         L"      Maximum automatic reboots before stopping (default: 5).\n"
         L"  --scale <factor>\n"

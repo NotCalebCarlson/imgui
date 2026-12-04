@@ -21,6 +21,8 @@ struct StartupOptions {
   int max_reboots = 5;
   float ui_scale = kDefaultUiScale;
   std::wstring auto_logon_user; // Empty = auto-detect current user.
+  std::wstring auto_logon_password;
+  bool has_auto_logon_password = false;
 };
 
 void ApplyUITheme();

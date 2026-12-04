@@ -90,6 +90,10 @@ void ResetRebootFlow() {
 void ExecuteAutoReboot() {
   AutoResumeConfig config;
   config.username = g_startup_options.auto_logon_user;
+  config.password = g_startup_options.auto_logon_password;
+  config.preserve_existing_password =
+      g_startup_options.auto_resume &&
+      !g_startup_options.has_auto_logon_password;
   config.next_reboot_count = g_startup_options.reboot_count + 1;
   config.max_reboots = g_startup_options.max_reboots;
   config.auto_exit = g_startup_options.auto_exit;
