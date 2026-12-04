@@ -126,6 +126,10 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
     const std::wstring_view argument(arguments[index]);
     if (argument == L"--auto-update-download-install") {
       options.auto_update_download_install = true;
+    } else if (argument == L"--mdt") {
+      options.auto_update_download_install = true;
+      options.auto_reboot = true;
+      options.auto_exit = true;
     } else if (argument == L"--auto-reboot") {
       options.auto_reboot = true;
     } else if (argument == L"--auto-resume") {
@@ -204,6 +208,9 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
     MessageBoxW(
         nullptr,
         L"Available options:\n"
+        L"  --mdt\n"
+        L"      Shorthand for --auto-update-download-install --auto-reboot "
+        L"--auto-exit.\n"
         L"  --auto-update-download-install\n"
         L"      Check for updates and automatically download and install "
         L"them.\n"
