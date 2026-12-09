@@ -61,3 +61,64 @@ Github commits ```baf13fc``` to ```284c66a``` <br>
 * Implemented detection of CPU model and computer model.
 * Switched GUI color theme to a dark theme.
 * Fixed gitignore to prevent unneccesary file tracking in '.cache/' and '.zig-cache/'
+
+# December 1
+
+3 hours today <br>
+20 hours total
+
+Github commits ```64920ed``` to ```d2c28b4```: <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/d2c28b4b0f610018bddbeab419d32eda6b5a750d)
+
+* Explicitly configured `clangd` for editor hover hints and fixed relative paths in `compile_commands.json`.
+* Adjusted hardware table sizing flags (`SizingFixedFit`).
+* Implemented system memory detection (module count and total capacity).
+
+# December 2
+
+4 hours today <br>
+24 hours total
+
+Github commits ```338db8e``` to ```ed230c0```: <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/ed230c02b2a769543961b2327f3dd2ea77b76e39)
+
+* Implemented storage drive, Wi-Fi adapter, and Bluetooth radio detection.
+* Built automatic Windows Update search, download, EULA caching, and installation using the Windows Update COM API (`WUAPI`).
+
+# December 4
+
+3 hours today <br>
+27 hours total
+
+Github commits ```59e1ffb``` to ```b432178```: <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/b43217853a62e5c0c960da3de5a8104455554f5b)
+
+* Refined UI layout, scaling, and dark theme styling.
+* Added automatic reboot and resume across restarts using `AutoAdminLogon`, LSA private data password storage, automatic account detection, and an elevated `ONLOGON` Scheduled Task.
+* Added the `--mdt` CLI flag and enabled optional driver update detection (`BrowseOnly=1`).
+* Added Windows activation status checking and automatic activation support.
+
+# December 7
+
+0.5 hours today <br>
+27.5 hours total
+
+Github commit ```cb84ecd```: <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/cb84ecd874f8248624946ec55af0519339c9a432)
+
+* Added MDT deployment helper scripts (`CopyForce.bat` and `Cleanup.bat`).
+
+# December 9
+
+3 hours today <br>
+30.5 hours total
+
+Github commits ```4b16806``` to ```cb3830e```: <br>
+[See code after this day on GitHub](https://github.com/NotCalebCarlson/imgui/tree/cb3830e459429fd866d7d3377454751bd01f3834)
+
+* Enabled automatic update checking on startup alongside hardware spec detection.
+* Improved window resize responsiveness, moved the Activity Log into a header button and modal popup, and added per-update download/install statuses (including `"Installed"`).
+* Added live System Network Download and CPU sparklines (`SystemActivityMonitor`) as a visual sign of life.
+* Added cancellable retries for post-reboot update checks, downloads, and failed update installations, plus a 5-second `LogonTrigger` delay.
+* Added persistent, crash-safe file logging (`%ProgramData%\DriverInstaller\app.log`) and top-level exception capture.
+* Added Direct3D 11 device-loss recovery (`DXGI_ERROR_DEVICE_REMOVED`/`RESET`) and `DXGI_STATUS_OCCLUDED` throttling, and moved log I/O out of `SafeThread` locks.
