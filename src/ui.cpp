@@ -249,8 +249,12 @@ std::string FormatTransferRate(double bytes_per_sec) {
 }
 
 void RenderActivitySparklines(const ActivitySnapshot &activity) {
-  if (!BeginTable("ActivitySparklines", 2, ImGuiTableFlags_SizingStretchSame))
+  PushStyleVar(ImGuiStyleVar_CellPadding,
+               ImVec2(GetStyle().CellPadding.x, ScalePx(2.0f)));
+  if (!BeginTable("ActivitySparklines", 2, ImGuiTableFlags_SizingStretchSame)) {
+    PopStyleVar();
     return;
+  }
 
   TableNextRow();
   TableNextColumn();
@@ -264,6 +268,16 @@ void RenderActivitySparklines(const ActivitySnapshot &activity) {
                                                         : kColTextMuted,
               "%s", rate_text.c_str());
 
+  TableNextColumn();
+  PushStyleColor(ImGuiCol_Text, kColTextMuted);
+  TextUnformatted("CPU:");
+  PopStyleColor();
+  SameLine();
+  TextColored(activity.cpu_percent >= 5.0f ? kColGreen : kColTextMuted,
+              "%.0f%%", activity.cpu_percent);
+
+  TableNextRow();
+  TableNextColumn();
   const float net_scale_max =
       std::max(1.0f, activity.peak_download_mbps * 1.15f);
   PushStyleColor(ImGuiCol_FrameBg, kColInsetBg);
@@ -280,13 +294,6 @@ void RenderActivitySparklines(const ActivitySnapshot &activity) {
   }
 
   TableNextColumn();
-  PushStyleColor(ImGuiCol_Text, kColTextMuted);
-  TextUnformatted("CPU:");
-  PopStyleColor();
-  SameLine();
-  TextColored(activity.cpu_percent >= 5.0f ? kColGreen : kColTextMuted,
-              "%.0f%%", activity.cpu_percent);
-
   PushStyleColor(ImGuiCol_FrameBg, kColInsetBg);
   PushStyleColor(ImGuiCol_PlotLines, kColGreen);
   PushStyleColor(ImGuiCol_PlotLinesHovered, kColGreen);
@@ -299,6 +306,7 @@ void RenderActivitySparklines(const ActivitySnapshot &activity) {
     SetTooltip("Overall CPU utilization across all cores (last 30s)");
 
   EndTable();
+  PopStyleVar();
 }
 
 ImVec4 WithAlpha(const ImVec4 &color, float alpha) {
