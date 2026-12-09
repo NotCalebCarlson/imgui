@@ -432,6 +432,12 @@ void RenderHeader(const UpdateSnapshot &update_state) {
   if (BeginPopupModal("Activity Log", &log_modal_open,
                       ImGuiWindowFlags_NoSavedSettings)) {
     const std::string log_text = application_log.str();
+    const std::string log_path = application_log.file_path();
+    if (!log_path.empty()) {
+      PushStyleColor(ImGuiCol_Text, kColTextMuted);
+      Text("Log file: %s", log_path.c_str());
+      PopStyleColor();
+    }
     PushStyleColor(ImGuiCol_ChildBg, kColInsetBg);
     if (BeginChild("LogScroll", ImVec2(0, -GetFrameHeightWithSpacing()),
                    ImGuiChildFlags_Borders,
@@ -819,7 +825,10 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state,
       status = std::format("{} available to install", update_count_text);
       break;
     case UpdateTaskState::downloading:
-      status = std::format("Downloading {}...", update_count_text);
+      if (update_state.message.empty() ||
+          update_state.message == "Downloading updates...") {
+        status = std::format("Downloading {}...", update_count_text);
+      }
       break;
     case UpdateTaskState::installing:
       if (update_state.message.empty() ||
@@ -1060,6 +1069,13 @@ void StartAutomaticTasks(const StartupOptions &options) {
   ResetRebootFlow();
   g_cleanup_done = false;
   g_should_quit = false;
+
+  application_log.append(std::format(
+      "[Startup] Options: auto_install={}, auto_reboot={}, auto_resume={}, "
+      "reboot={}/{}, auto_activate={}, fake={}.\n",
+      options.auto_update_download_install, options.auto_reboot,
+      options.auto_resume, options.reboot_count, options.max_reboots,
+      options.auto_activate_windows, options.fake_mode));
 
   update_manager.set_fake_mode(fake_mode, options.auto_resume);
   activation_manager.set_fake_mode(fake_mode);

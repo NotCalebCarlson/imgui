@@ -504,19 +504,30 @@ private:
         use_fake_mode = fake_mode;
       }
 
-      if (use_fake_mode) {
-        if (next == Command::check)
-          simulate_search();
-        else if (next == Command::install)
-          simulate_download_and_install();
-      } else {
-        if (!session && !initialize_com())
-          continue;
+      try {
+        if (use_fake_mode) {
+          if (next == Command::check)
+            simulate_search();
+          else if (next == Command::install)
+            simulate_download_and_install();
+        } else {
+          if (!session && !initialize_com())
+            continue;
 
-        if (next == Command::check)
-          search_updates();
-        else if (next == Command::install)
-          download_and_install();
+          if (next == Command::check)
+            search_updates();
+          else if (next == Command::install)
+            download_and_install();
+        }
+      } catch (const std::exception &error) {
+        const char *description =
+            error.what() != nullptr ? error.what() : "(no details)";
+        set_status(UpdateTaskState::failed,
+                   std::format("Unexpected error during update task: {}",
+                               description));
+      } catch (...) {
+        set_status(UpdateTaskState::failed,
+                   "Unexpected unknown error during update task.");
       }
 
       if (is_stopping())
@@ -959,107 +970,162 @@ private:
   }
 
   void search_updates() {
-    log_event("Preparing the online update search.");
-    updates.reset();
-    ComPtr<IUpdateSearcher> searcher;
-    HRESULT hr = session->CreateUpdateSearcher(searcher.put());
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Creating update searcher", hr));
-      return;
+    bool should_retry_on_error = false;
+    {
+      std::lock_guard lock(mutex);
+      should_retry_on_error = auto_install_after_search;
     }
 
-    hr = searcher->put_Online(VARIANT_TRUE);
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Enabling online update search", hr));
-      return;
-    }
-    configure_search_service(searcher.get());
-    log_event("Online update searcher is ready.");
+    constexpr int kSearchRetryDelaySeconds = 15;
+    const int max_attempts = should_retry_on_error ? 5 : 1;
 
-    CLSID coll_clsid{};
-    hr = CLSIDFromProgID(L"Microsoft.Update.UpdateColl", &coll_clsid);
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Locating update collection", hr));
-      return;
-    }
-    ComPtr<IUpdateCollection> combined_updates;
-    hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
-                          __uuidof(IUpdateCollection),
-                          reinterpret_cast<void **>(combined_updates.put()));
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Creating update collection", hr));
-      return;
-    }
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+      if (attempt > 0) {
+        set_status(UpdateTaskState::searching,
+                   "Searching Windows Update for software and driver updates...",
+                   0);
+      }
 
-    std::unordered_set<std::string> seen_keys;
-    std::vector<std::string> titles;
-    std::vector<UpdateItemProgress> item_progress;
-    std::vector<UpdateSnapshot::Eula> accepted_eulas;
-
-    log_event("Searching for standard Windows and driver updates...");
-    ComPtr<IUpdateCollection> primary_results;
-    bool cancelled = false;
-    std::string error_message;
-    if (!run_search_query(searcher.get(), L"IsInstalled=0 and IsHidden=0",
-                          primary_results, cancelled, error_message)) {
-      if (cancelled) {
-        set_status(UpdateTaskState::cancelled, error_message);
+      log_event(std::format(
+          "Preparing the online update search (attempt {}/{}).", attempt + 1,
+          max_attempts));
+      updates.reset();
+      ComPtr<IUpdateSearcher> searcher;
+      HRESULT hr = session->CreateUpdateSearcher(searcher.put());
+      if (FAILED(hr)) {
+        const std::string err = FormatHresult("Creating update searcher", hr);
+        if (attempt + 1 < max_attempts &&
+            wait_for_search_retry(kSearchRetryDelaySeconds, err, attempt + 2,
+                                  max_attempts)) {
+          continue;
+        }
+        if (cancellation_requested()) {
+          set_status(UpdateTaskState::cancelled, "Update search cancelled.");
+          log_event("Update search cancelled.");
+        } else {
+          set_status(UpdateTaskState::failed, err);
+        }
         return;
       }
-      // Fall back to public Windows Update if Microsoft Update service query failed.
-      ServerSelection selection = ssDefault;
-      if (SUCCEEDED(searcher->get_ServerSelection(&selection)) &&
-          selection == ssOthers &&
-          SUCCEEDED(searcher->put_ServerSelection(ssWindowsUpdate))) {
-        log_event(std::format(
-            "{}; retrying with public Windows Update service.", error_message));
-        error_message.clear();
-        if (!run_search_query(searcher.get(), L"IsInstalled=0 and IsHidden=0",
-                              primary_results, cancelled, error_message)) {
-          set_status(cancelled ? UpdateTaskState::cancelled
-                               : UpdateTaskState::failed,
-                     error_message);
+
+      hr = searcher->put_Online(VARIANT_TRUE);
+      if (FAILED(hr)) {
+        const std::string err =
+            FormatHresult("Enabling online update search", hr);
+        if (attempt + 1 < max_attempts &&
+            wait_for_search_retry(kSearchRetryDelaySeconds, err, attempt + 2,
+                                  max_attempts)) {
+          continue;
+        }
+        if (cancellation_requested()) {
+          set_status(UpdateTaskState::cancelled, "Update search cancelled.");
+          log_event("Update search cancelled.");
+        } else {
+          set_status(UpdateTaskState::failed, err);
+        }
+        return;
+      }
+      configure_search_service(searcher.get());
+      log_event("Online update searcher is ready.");
+
+      CLSID coll_clsid{};
+      hr = CLSIDFromProgID(L"Microsoft.Update.UpdateColl", &coll_clsid);
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Locating update collection", hr));
+        return;
+      }
+      ComPtr<IUpdateCollection> combined_updates;
+      hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
+                            __uuidof(IUpdateCollection),
+                            reinterpret_cast<void **>(combined_updates.put()));
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Creating update collection", hr));
+        return;
+      }
+
+      std::unordered_set<std::string> seen_keys;
+      std::vector<std::string> titles;
+      std::vector<UpdateItemProgress> item_progress;
+      std::vector<UpdateSnapshot::Eula> accepted_eulas;
+
+      log_event("Searching for standard Windows and driver updates...");
+      ComPtr<IUpdateCollection> primary_results;
+      bool cancelled = false;
+      std::string error_message;
+      if (!run_search_query(searcher.get(), L"IsInstalled=0 and IsHidden=0",
+                            primary_results, cancelled, error_message)) {
+        if (cancelled) {
+          set_status(UpdateTaskState::cancelled, error_message);
           return;
         }
-      } else {
-        set_status(UpdateTaskState::failed, error_message);
-        return;
+        // Fall back to public Windows Update if Microsoft Update service query failed.
+        ServerSelection selection = ssDefault;
+        bool fallback_ok = false;
+        if (SUCCEEDED(searcher->get_ServerSelection(&selection)) &&
+            selection == ssOthers &&
+            SUCCEEDED(searcher->put_ServerSelection(ssWindowsUpdate))) {
+          log_event(std::format(
+              "{}; retrying with public Windows Update service.",
+              error_message));
+          error_message.clear();
+          fallback_ok = run_search_query(searcher.get(),
+                                         L"IsInstalled=0 and IsHidden=0",
+                                         primary_results, cancelled,
+                                         error_message);
+          if (cancelled) {
+            set_status(UpdateTaskState::cancelled, error_message);
+            return;
+          }
+        }
+        if (!fallback_ok) {
+          if (attempt + 1 < max_attempts &&
+              wait_for_search_retry(kSearchRetryDelaySeconds, error_message,
+                                    attempt + 2, max_attempts)) {
+            continue;
+          }
+          if (cancellation_requested()) {
+            set_status(UpdateTaskState::cancelled, "Update search cancelled.");
+            log_event("Update search cancelled.");
+          } else {
+            set_status(UpdateTaskState::failed, error_message);
+          }
+          return;
+        }
       }
-    }
-    collect_updates(primary_results.get(), combined_updates.get(), seen_keys,
-                    titles, item_progress, accepted_eulas);
-
-    log_event("Searching for optional and additional updates...");
-    ComPtr<IUpdateCollection> optional_results;
-    error_message.clear();
-    if (!run_search_query(searcher.get(),
-                          L"IsInstalled=0 and IsHidden=0 and BrowseOnly=1",
-                          optional_results, cancelled, error_message)) {
-      if (cancelled) {
-        set_status(UpdateTaskState::cancelled, error_message);
-        return;
-      }
-      // Non-fatal if optional/BrowseOnly query isn't supported; keep primary results.
-      log_event(std::format(
-          "Optional update query skipped ({}); continuing with standard results.",
-          error_message));
-    } else {
-      collect_updates(optional_results.get(), combined_updates.get(), seen_keys,
+      collect_updates(primary_results.get(), combined_updates.get(), seen_keys,
                       titles, item_progress, accepted_eulas);
+
+      log_event("Searching for optional and additional updates...");
+      ComPtr<IUpdateCollection> optional_results;
+      error_message.clear();
+      if (!run_search_query(searcher.get(),
+                            L"IsInstalled=0 and IsHidden=0 and BrowseOnly=1",
+                            optional_results, cancelled, error_message)) {
+        if (cancelled) {
+          set_status(UpdateTaskState::cancelled, error_message);
+          return;
+        }
+        // Non-fatal if optional/BrowseOnly query isn't supported; keep primary results.
+        log_event(std::format(
+            "Optional update query skipped ({}); continuing with standard results.",
+            error_message));
+      } else {
+        collect_updates(optional_results.get(), combined_updates.get(),
+                        seen_keys, titles, item_progress, accepted_eulas);
+      }
+
+      combined_updates->AddRef();
+      updates.attach(combined_updates.get());
+
+      const LONG count = static_cast<LONG>(titles.size());
+      set_updates(std::move(titles), std::move(item_progress));
+      set_accepted_eulas(std::move(accepted_eulas));
+      const bool pending_reboot = count == 0 && query_system_reboot_pending();
+      finish_search(count, pending_reboot);
+      return;
     }
-
-    combined_updates->AddRef();
-    updates.attach(combined_updates.get());
-
-    const LONG count = static_cast<LONG>(titles.size());
-    set_updates(std::move(titles), std::move(item_progress));
-    set_accepted_eulas(std::move(accepted_eulas));
-    const bool pending_reboot = count == 0 && query_system_reboot_pending();
-    finish_search(count, pending_reboot);
   }
 
   bool wait_for_download(IDownloadJob *job,
@@ -1194,6 +1260,25 @@ private:
       }
       Sleep(200);
     }
+  }
+
+  bool wait_for_search_retry(int delay_seconds, const std::string &reason,
+                             int next_attempt, int total_attempts) {
+    log_event(std::format(
+        "{}; waiting {} seconds before retrying search ({}/{})...", reason,
+        delay_seconds, next_attempt, total_attempts));
+    for (int remaining = delay_seconds; remaining > 0; --remaining) {
+      set_progress(std::format(
+                       "Update check failed; retrying in {}s (attempt {}/{})...",
+                       remaining, next_attempt, total_attempts),
+                   0);
+      std::unique_lock lock(mutex);
+      condition.wait_for(lock, std::chrono::seconds(1),
+                         [this] { return stopping || cancel_requested; });
+      if (stopping || cancel_requested)
+        return false;
+    }
+    return true;
   }
 
   bool wait_for_retry_delay(int delay_seconds, std::size_t retry_count,
@@ -1378,52 +1463,60 @@ private:
                  FormatHresult("Locating update collection", hr));
       return;
     }
-    ComPtr<IUpdateCollection> download_updates;
-    hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
-                          __uuidof(IUpdateCollection),
-                          reinterpret_cast<void **>(download_updates.put()));
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Creating download update collection", hr));
-      return;
-    }
+    constexpr int kDownloadRetryDelaySeconds = 20;
+    constexpr int kMaxDownloadRetries = 2;
 
-    std::vector<LONG> download_index_map;
-    std::vector<UpdateItemProgress> initial_items(
-        static_cast<std::size_t>(update_count));
-    for (LONG index = 0; index < update_count; ++index) {
-      ComPtr<IUpdate> update;
-      hr = updates->get_Item(index, update.put());
-      if (FAILED(hr) || !update)
-        continue;
-
-      VARIANT_BOOL is_downloaded = VARIANT_FALSE;
-      const bool already_downloaded =
-          SUCCEEDED(update->get_IsDownloaded(&is_downloaded)) &&
-          is_downloaded == VARIANT_TRUE;
-      if (already_downloaded) {
-        initial_items[static_cast<std::size_t>(index)] = {
-            UpdateItemStatus::downloaded, 100, 0, 0};
-        continue;
-      }
-
-      LONG added_idx = 0;
-      hr = download_updates->Add(update.get(), &added_idx);
+    for (int dl_attempt = 0; dl_attempt <= kMaxDownloadRetries; ++dl_attempt) {
+      ComPtr<IUpdateCollection> download_updates;
+      hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
+                            __uuidof(IUpdateCollection),
+                            reinterpret_cast<void **>(download_updates.put()));
       if (FAILED(hr)) {
         set_status(UpdateTaskState::failed,
-                   FormatHresult("Queueing update for download", hr));
+                   FormatHresult("Creating download update collection", hr));
         return;
       }
-      download_index_map.push_back(index);
-      initial_items[static_cast<std::size_t>(index)] = {
-          UpdateItemStatus::queued, 0, 0, 0};
-    }
-    set_all_item_progress(std::move(initial_items));
 
-    if (download_index_map.empty()) {
-      log_event("All updates are already downloaded in the local cache.");
-      mark_all_downloaded();
-    } else {
+      std::vector<LONG> download_index_map;
+      std::vector<UpdateItemProgress> initial_items(
+          static_cast<std::size_t>(update_count));
+      for (LONG index = 0; index < update_count; ++index) {
+        ComPtr<IUpdate> update;
+        hr = updates->get_Item(index, update.put());
+        if (FAILED(hr) || !update)
+          continue;
+
+        VARIANT_BOOL is_downloaded = VARIANT_FALSE;
+        const bool already_downloaded =
+            SUCCEEDED(update->get_IsDownloaded(&is_downloaded)) &&
+            is_downloaded == VARIANT_TRUE;
+        if (already_downloaded) {
+          initial_items[static_cast<std::size_t>(index)] = {
+              UpdateItemStatus::downloaded, 100, 0, 0};
+          continue;
+        }
+
+        LONG added_idx = 0;
+        hr = download_updates->Add(update.get(), &added_idx);
+        if (FAILED(hr)) {
+          set_status(UpdateTaskState::failed,
+                     FormatHresult("Queueing update for download", hr));
+          return;
+        }
+        download_index_map.push_back(index);
+        initial_items[static_cast<std::size_t>(index)] = {
+            UpdateItemStatus::queued, 0, 0, 0};
+      }
+      set_all_item_progress(std::move(initial_items));
+
+      if (download_index_map.empty()) {
+        log_event("All updates are already downloaded in the local cache.");
+        mark_all_downloaded();
+        break;
+      }
+
+      set_status(UpdateTaskState::downloading, "Downloading updates...", 0);
+
       ComPtr<IUpdateDownloader> downloader;
       hr = session->CreateUpdateDownloader(downloader.put());
       if (FAILED(hr)) {
@@ -1448,16 +1541,28 @@ private:
         return;
       }
       ComPtr<IDownloadJob> download_job;
-      log_event(std::format("Starting download of {} update(s) ({} cached).",
-                            download_index_map.size(),
-                            static_cast<std::size_t>(update_count) -
-                                download_index_map.size()));
+      log_event(std::format(
+          "Starting download of {} update(s) ({} cached, attempt {}/{}).",
+          download_index_map.size(),
+          static_cast<std::size_t>(update_count) - download_index_map.size(),
+          dl_attempt + 1, kMaxDownloadRetries + 1));
       hr = downloader->BeginDownload(download_callback.get(),
                                      download_callback.get(), state,
                                      download_job.put());
       if (FAILED(hr)) {
-        set_status(UpdateTaskState::failed,
-                   FormatHresult("Starting update downloads", hr));
+        const std::string err = FormatHresult("Starting update downloads", hr);
+        if (dl_attempt < kMaxDownloadRetries &&
+            wait_for_retry_delay(kDownloadRetryDelaySeconds,
+                                 download_index_map.size(), dl_attempt + 2,
+                                 kMaxDownloadRetries + 1)) {
+          continue;
+        }
+        if (cancellation_requested()) {
+          set_status(UpdateTaskState::cancelled, "Update download cancelled.");
+          log_event("Update download cancelled.");
+        } else {
+          set_status(UpdateTaskState::failed, err);
+        }
         return;
       }
       log_event("Update download started.");
@@ -1470,8 +1575,14 @@ private:
       hr = downloader->EndDownload(download_job.get(), download_result.put());
       download_job->CleanUp();
       if (FAILED(hr)) {
-        set_status(UpdateTaskState::failed,
-                   FormatHresult("Finishing update downloads", hr));
+        const std::string err = FormatHresult("Finishing update downloads", hr);
+        if (dl_attempt < kMaxDownloadRetries && !cancellation_requested() &&
+            wait_for_retry_delay(kDownloadRetryDelaySeconds,
+                                 download_index_map.size(), dl_attempt + 2,
+                                 kMaxDownloadRetries + 1)) {
+          continue;
+        }
+        set_status(UpdateTaskState::failed, err);
         return;
       }
       if (cancellation_requested()) {
@@ -1488,6 +1599,7 @@ private:
         return;
       }
 
+      std::size_t dl_failed_count = 0;
       {
         std::vector<UpdateItemProgress> final_dl_items;
         std::vector<std::string> titles_copy;
@@ -1517,6 +1629,7 @@ private:
               item.percent = 100;
             } else {
               item.status = UpdateItemStatus::failed;
+              ++dl_failed_count;
               const std::string &title =
                   static_cast<std::size_t>(snap_idx) < titles_copy.size()
                       ? titles_copy[static_cast<std::size_t>(snap_idx)]
@@ -1531,19 +1644,26 @@ private:
         set_all_item_progress(std::move(final_dl_items));
       }
 
-      if (download_code == orcFailed) {
+      if (download_code == orcFailed ||
+          download_code == orcSucceededWithErrors) {
+        if (dl_attempt < kMaxDownloadRetries &&
+            wait_for_retry_delay(
+                kDownloadRetryDelaySeconds,
+                dl_failed_count > 0 ? dl_failed_count
+                                    : download_index_map.size(),
+                dl_attempt + 2, kMaxDownloadRetries + 1)) {
+          continue;
+        }
         set_status(UpdateTaskState::failed,
-                   "One or more updates could not be downloaded.");
-        return;
-      }
-      if (download_code == orcSucceededWithErrors) {
-        set_status(UpdateTaskState::failed,
-                   "Some updates could not be downloaded; installation was not "
-                   "started.");
+                   download_code == orcFailed
+                       ? "One or more updates could not be downloaded."
+                       : "Some updates could not be downloaded; installation "
+                         "was not started.");
         return;
       }
       mark_all_downloaded();
       log_event("All updates downloaded successfully.");
+      break;
     }
 
     constexpr int kInstallRetryDelaySeconds = 20;

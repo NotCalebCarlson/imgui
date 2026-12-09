@@ -36,6 +36,7 @@ void CleanupRenderTarget();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 void WriteCrashOutput(const char *message) {
+    application_log.write_crash_log(message);
     HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (output == nullptr || output == INVALID_HANDLE_VALUE) {
         OutputDebugStringA(message);
@@ -261,83 +262,102 @@ ArgumentParseResult ParseCommandLine(StartupOptions &options) {
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
-    StartupOptions startup_options;
-    const ArgumentParseResult argument_result = ParseCommandLine(startup_options);
-    if (argument_result != ArgumentParseResult::success)
-        return argument_result == ArgumentParseResult::help ? 0 : 2;
-    g_UiScale = startup_options.ui_scale;
-
-    if (startup_options.show_console) {
-        if (!application_log.enable_console_output()) {
-            MessageBoxW(nullptr, L"Could not initialize diagnostic console output.",
-                        L"Driver Installer", MB_OK | MB_ICONERROR);
-            return 1;
-        }
-        application_log.append("[Startup] Diagnostic console initialized.\n");
-    }
     SetUnhandledExceptionFilter(HandleUnhandledException);
     std::set_terminate(HandleTerminate);
 
-    ImGui_ImplWin32_EnableDpiAwareness();
-    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance, nullptr, nullptr, nullptr, nullptr, L"DriverInstallerClass", nullptr };
-    ::RegisterClassExW(&wc);
-    const int window_width = static_cast<int>(std::lround(760.0f * g_UiScale));
-    const int window_height = static_cast<int>(std::lround(820.0f * g_UiScale));
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver & Windows Updater", WS_OVERLAPPEDWINDOW, 100, 100, window_width, window_height, nullptr, nullptr, wc.hInstance, nullptr);
+    try {
+        StartupOptions startup_options;
+        const ArgumentParseResult argument_result = ParseCommandLine(startup_options);
+        if (argument_result != ArgumentParseResult::success)
+            return argument_result == ArgumentParseResult::help ? 0 : 2;
+        g_UiScale = startup_options.ui_scale;
 
-    if (!CreateDeviceD3D(hwnd)) {
-        CleanupDeviceD3D();
-        ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
-        return 1;
-    }
+        if (startup_options.show_console) {
+            if (!application_log.enable_console_output()) {
+                application_log.append("[Startup] [Error] Could not initialize diagnostic console output.\n");
+                MessageBoxW(nullptr, L"Could not initialize diagnostic console output.",
+                            L"Driver Installer", MB_OK | MB_ICONERROR);
+                return 1;
+            }
+            application_log.append("[Startup] Diagnostic console initialized.\n");
+        }
 
-    ::ShowWindow(hwnd, SW_SHOWDEFAULT);
-    ::UpdateWindow(hwnd);
+        ImGui_ImplWin32_EnableDpiAwareness();
+        WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance, nullptr, nullptr, nullptr, nullptr, L"DriverInstallerClass", nullptr };
+        ::RegisterClassExW(&wc);
+        const int window_width = static_cast<int>(std::lround(760.0f * g_UiScale));
+        const int window_height = static_cast<int>(std::lround(820.0f * g_UiScale));
+        HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver & Windows Updater", WS_OVERLAPPEDWINDOW, 100, 100, window_width, window_height, nullptr, nullptr, wc.hInstance, nullptr);
 
-    IMGUI_CHECKVERSION();
-    CreateContext();
-    StyleColorsDark();
-    ApplyUITheme();
+        if (!CreateDeviceD3D(hwnd)) {
+            application_log.append("[Startup] [Error] Failed to create Direct3D 11 device or swap chain.\n");
+            CleanupDeviceD3D();
+            ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+            return 1;
+        }
 
-    ImGuiIO& io = GetIO();
-    g_FontRegular = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 20.0f * g_UiScale);
-    g_FontLarge = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 30.0f * g_UiScale);
+        ::ShowWindow(hwnd, SW_SHOWDEFAULT);
+        ::UpdateWindow(hwnd);
 
-    io.IniFilename = nullptr;
+        IMGUI_CHECKVERSION();
+        CreateContext();
+        StyleColorsDark();
+        ApplyUITheme();
 
-    ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+        ImGuiIO& io = GetIO();
+        g_FontRegular = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 20.0f * g_UiScale);
+        g_FontLarge = io.Fonts->AddFontFromMemoryCompressedTTF(RobotoFont_compressed_data, RobotoFont_compressed_size, 30.0f * g_UiScale);
 
-    g_show_demo = startup_options.show_demo;
-    g_imgui_ready = true;
-    StartAutomaticTasks(startup_options);
+        io.IniFilename = nullptr;
 
-    bool done = false;
-    while (!done) {
-        MSG msg;
-        while (::PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
-            ::TranslateMessage(&msg);
-            ::DispatchMessage(&msg);
-            if (msg.message == WM_QUIT)
+        ImGui_ImplWin32_Init(hwnd);
+        ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+
+        g_show_demo = startup_options.show_demo;
+        g_imgui_ready = true;
+        StartAutomaticTasks(startup_options);
+
+        bool done = false;
+        while (!done) {
+            MSG msg;
+            while (::PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+                ::TranslateMessage(&msg);
+                ::DispatchMessage(&msg);
+                if (msg.message == WM_QUIT)
+                    done = true;
+            }
+            if (done) break;
+
+            RenderMainFrame();
+            if (ShouldQuitApplication())
                 done = true;
         }
-        if (done) break;
 
-        RenderMainFrame();
-        if (ShouldQuitApplication())
-            done = true;
+        g_imgui_ready = false;
+        CleanupUI();
+        ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        DestroyContext();
+
+        CleanupDeviceD3D();
+        ::DestroyWindow(hwnd);
+        ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        return 0;
+    } catch (const std::exception &error) {
+        g_imgui_ready = false;
+        const char *description = error.what() != nullptr ? error.what() : "(no details)";
+        char message[512];
+        std::snprintf(message, sizeof(message), "Unhandled runtime error: %s\n", description);
+        WriteCrashOutput(message);
+        MessageBoxA(nullptr, message, "Driver Installer - Error", MB_OK | MB_ICONERROR);
+        return 1;
+    } catch (...) {
+        g_imgui_ready = false;
+        constexpr char message[] = "Unhandled unknown C++ exception in WinMain.\n";
+        WriteCrashOutput(message);
+        MessageBoxA(nullptr, message, "Driver Installer - Error", MB_OK | MB_ICONERROR);
+        return 1;
     }
-
-    g_imgui_ready = false;
-    CleanupUI();
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    DestroyContext();
-
-    CleanupDeviceD3D();
-    ::DestroyWindow(hwnd);
-    ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
-    return 0;
 }
 
 bool CreateDeviceD3D(HWND hWnd) {

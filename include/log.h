@@ -16,7 +16,9 @@ class Log {
     Log &operator=(const Log &) = delete;
 
     std::string str() const;
+    std::string file_path() const;
     void append(const std::string &message);
+    void write_crash_log(const char *message) noexcept;
     void clear();
     bool enable_console_output();
 };

@@ -400,6 +400,7 @@ std::wstring BuildTaskXml(const std::wstring &exe_path,
          L"  <Triggers>\r\n"
          L"    <LogonTrigger>\r\n"
          L"      <Enabled>true</Enabled>\r\n"
+         L"      <Delay>PT5S</Delay>\r\n"
          L"      " +
          user_id_element +
          L"\r\n"
