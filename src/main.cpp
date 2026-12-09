@@ -22,12 +22,16 @@ static ID3D11Device*            g_pd3dDevice = nullptr;
 static ID3D11DeviceContext*     g_pd3dDeviceContext = nullptr;
 static IDXGISwapChain*          g_pSwapChain = nullptr;
 static ID3D11RenderTargetView*  g_mainRenderTargetView = nullptr;
+static HWND                     g_hWnd = nullptr;
 static constexpr UINT_PTR       kResizeTimerId = 1;
 static bool                     g_imgui_ready = false;
+static bool                     g_dx11_backend_initialized = false;
+static bool                     g_swap_chain_occluded = false;
 static bool                     g_show_demo = false;
 static bool                     g_rendering_frame = false;
 
 void RenderMainFrame();
+bool RecoverDeviceD3D(HRESULT reason);
 
 bool CreateDeviceD3D(HWND hWnd);
 void CleanupDeviceD3D();
@@ -288,6 +292,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         const int window_width = static_cast<int>(std::lround(760.0f * g_UiScale));
         const int window_height = static_cast<int>(std::lround(820.0f * g_UiScale));
         HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"Driver & Windows Updater", WS_OVERLAPPEDWINDOW, 100, 100, window_width, window_height, nullptr, nullptr, wc.hInstance, nullptr);
+        g_hWnd = hwnd;
 
         if (!CreateDeviceD3D(hwnd)) {
             application_log.append("[Startup] [Error] Failed to create Direct3D 11 device or swap chain.\n");
@@ -311,7 +316,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         io.IniFilename = nullptr;
 
         ImGui_ImplWin32_Init(hwnd);
-        ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+        g_dx11_backend_initialized = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
         g_show_demo = startup_options.show_demo;
         g_imgui_ready = true;
@@ -335,11 +340,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
         g_imgui_ready = false;
         CleanupUI();
-        ImGui_ImplDX11_Shutdown();
+        if (g_dx11_backend_initialized) {
+            ImGui_ImplDX11_Shutdown();
+            g_dx11_backend_initialized = false;
+        }
         ImGui_ImplWin32_Shutdown();
         DestroyContext();
 
         CleanupDeviceD3D();
+        g_hWnd = nullptr;
         ::DestroyWindow(hwnd);
         ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 0;
@@ -405,11 +414,56 @@ void CleanupRenderTarget() {
     if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = nullptr; }
 }
 
-void RenderMainFrame() {
-    if (!g_imgui_ready || g_rendering_frame || g_pd3dDevice == nullptr ||
-        g_mainRenderTargetView == nullptr) {
-        return;
+bool RecoverDeviceD3D(HRESULT reason) {
+    char log_msg[128];
+    std::snprintf(log_msg, sizeof(log_msg),
+                  "[Graphics] Recreating Direct3D 11 device after HRESULT 0x%08lX.\n",
+                  static_cast<unsigned long>(reason));
+    application_log.append(log_msg);
+
+    if (g_dx11_backend_initialized) {
+        ImGui_ImplDX11_Shutdown();
+        g_dx11_backend_initialized = false;
     }
+    CleanupDeviceD3D();
+    g_swap_chain_occluded = false;
+
+    if (g_hWnd == nullptr || !::IsWindow(g_hWnd))
+        return false;
+    if (!CreateDeviceD3D(g_hWnd)) {
+        CleanupDeviceD3D();
+        return false;
+    }
+    g_dx11_backend_initialized = ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+    return g_dx11_backend_initialized;
+}
+
+void RenderMainFrame() {
+    if (!g_imgui_ready || g_rendering_frame)
+        return;
+
+    if (g_pd3dDevice == nullptr || g_pSwapChain == nullptr ||
+        g_mainRenderTargetView == nullptr || !g_dx11_backend_initialized) {
+        if (!RecoverDeviceD3D(DXGI_ERROR_DEVICE_RESET)) {
+            ::Sleep(100);
+            return;
+        }
+    }
+
+    if (g_swap_chain_occluded) {
+        const HRESULT test_hr = g_pSwapChain->Present(0, DXGI_PRESENT_TEST);
+        if (test_hr == DXGI_STATUS_OCCLUDED) {
+            ::Sleep(16);
+            return;
+        }
+        g_swap_chain_occluded = false;
+        if (test_hr == DXGI_ERROR_DEVICE_REMOVED ||
+            test_hr == DXGI_ERROR_DEVICE_RESET) {
+            RecoverDeviceD3D(test_hr);
+            return;
+        }
+    }
+
     g_rendering_frame = true;
 
     ImGui_ImplDX11_NewFrame();
@@ -426,8 +480,16 @@ void RenderMainFrame() {
     g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
     ImGui_ImplDX11_RenderDrawData(GetDrawData());
 
-    g_pSwapChain->Present(1, 0);
+    const HRESULT present_hr = g_pSwapChain->Present(1, 0);
     g_rendering_frame = false;
+
+    if (present_hr == DXGI_STATUS_OCCLUDED) {
+        g_swap_chain_occluded = true;
+    } else if (present_hr == DXGI_ERROR_DEVICE_REMOVED ||
+               present_hr == DXGI_ERROR_DEVICE_RESET) {
+        if (!RecoverDeviceD3D(present_hr))
+            ::Sleep(100);
+    }
 }
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -452,10 +514,15 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RenderMainFrame();
             return 0;
         case WM_SIZE:
-            if (g_pd3dDevice != nullptr && wParam != SIZE_MINIMIZED) {
+            if (g_pd3dDevice != nullptr && g_pSwapChain != nullptr && wParam != SIZE_MINIMIZED) {
                 CleanupRenderTarget();
-                g_pSwapChain->ResizeBuffers(0, (UINT)LOWORD(lParam), (UINT)HIWORD(lParam), DXGI_FORMAT_UNKNOWN, 0);
-                CreateRenderTarget();
+                const HRESULT resize_hr = g_pSwapChain->ResizeBuffers(0, (UINT)LOWORD(lParam), (UINT)HIWORD(lParam), DXGI_FORMAT_UNKNOWN, 0);
+                if (resize_hr == DXGI_ERROR_DEVICE_REMOVED ||
+                    resize_hr == DXGI_ERROR_DEVICE_RESET) {
+                    RecoverDeviceD3D(resize_hr);
+                } else {
+                    CreateRenderTarget();
+                }
             }
             return 0;
         case WM_DESTROY:

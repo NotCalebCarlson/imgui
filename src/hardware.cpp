@@ -18,10 +18,17 @@ void RefreshHardwareSpecs(SafeThread<HardwareSpecs> *thread) {
     if (!computer || !computer->model) {
         application_log.append("[Hardware] [Info] Computer model information unavailable\n");
     } else {
-        auto model = computer->model;
-        auto data = thread->Lock();
-        application_log.append(std::format("[Hardware] Computer Model: {}\n", *model));
-        data->computer_model = *model;
+        auto model = *computer->model;
+        {
+            auto data = thread->Lock();
+            data->computer_model = model;
+        }
+        application_log.append(std::format("[Hardware] Computer Model: {}\n", model));
+    }
+
+    if (thread->MasterRequestingStop()) {
+        application_log.append("[Hardware] Spec refresh stopped.\n");
+        return;
     }
 
     auto cpus = hwinfo::cpus();
@@ -41,22 +48,36 @@ void RefreshHardwareSpecs(SafeThread<HardwareSpecs> *thread) {
         data->processors = std::move(processors);
     }
 
+    if (thread->MasterRequestingStop()) {
+        application_log.append("[Hardware] Spec refresh stopped.\n");
+        return;
+    }
+
     auto memory = hwinfo::memory();
     if (!memory || !memory->modules) {
         application_log.append("[Hardware] [Info] Memory information unavailable\n");
     } else {
-        auto data = thread->Lock();
-        data->memory_module_count = static_cast<int>(memory->modules->size());
-        float total_capacity = 0;
-        for (const auto &module : *memory->modules) {
-            if (!module.size) {
-                application_log.append("[Hardware] [Info] Memory module size unavailable\n");
-            } else {
-                total_capacity += module.size->to(hwinfo::Bytes::unit_type::GiB);
+        std::string formatted_memory;
+        {
+            auto data = thread->Lock();
+            data->memory_module_count = static_cast<int>(memory->modules->size());
+            float total_capacity = 0;
+            for (const auto &module : *memory->modules) {
+                if (!module.size) {
+                    application_log.append("[Hardware] [Info] Memory module size unavailable\n");
+                } else {
+                    total_capacity += module.size->to(hwinfo::Bytes::unit_type::GiB);
+                }
             }
+            formatted_memory = std::format("{:.1f} GB", total_capacity);
+            data->memory = formatted_memory;
         }
-        data->memory = std::format("{:.1f} GB", total_capacity);
-        application_log.append(std::format("[Hardware] Memory: {}\n", data->memory));
+        application_log.append(std::format("[Hardware] Memory: {}\n", formatted_memory));
+    }
+
+    if (thread->MasterRequestingStop()) {
+        application_log.append("[Hardware] Spec refresh stopped.\n");
+        return;
     }
 
     auto storage_devices = hwinfo::disks();
@@ -89,6 +110,11 @@ void RefreshHardwareSpecs(SafeThread<HardwareSpecs> *thread) {
         }
         auto data = thread->Lock();
         data->storage_devices = std::move(disks);
+    }
+
+    if (thread->MasterRequestingStop()) {
+        application_log.append("[Hardware] Spec refresh stopped.\n");
+        return;
     }
 
     {
