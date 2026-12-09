@@ -176,6 +176,13 @@ bool ContainsWordCaseInsensitive(std::string_view haystack,
   return false;
 }
 
+std::uint64_t DecimalToU64(const DECIMAL &value) {
+  ULONG64 converted = 0;
+  if (SUCCEEDED(VarUI8FromDec(const_cast<DECIMAL *>(&value), &converted)))
+    return static_cast<std::uint64_t>(converted);
+  return 0;
+}
+
 } // namespace
 
 class UpdateManager::Impl {
@@ -204,6 +211,8 @@ public:
       snapshot = {UpdateTaskState::searching,
                   "Searching Windows Update for software and driver updates...",
                   0,
+                  0,
+                  0,
                   false,
                   {},
                   {},
@@ -228,6 +237,16 @@ public:
       snapshot.operation = UpdateTaskState::downloading;
       snapshot.message = "Downloading updates...";
       snapshot.progress = 0;
+      snapshot.total_bytes_downloaded = 0;
+      snapshot.total_bytes_total = 0;
+      for (auto &item : snapshot.item_progress) {
+        if (item.status != UpdateItemStatus::downloaded) {
+          item.status = UpdateItemStatus::queued;
+          item.percent = 0;
+          item.bytes_downloaded = 0;
+          item.bytes_total = 0;
+        }
+      }
     }
     log_event(std::format("Installation requested for {} update(s).", count));
     condition.notify_one();
@@ -311,34 +330,46 @@ private:
       application_log.append("[Updates] " + log_message + "\n");
   }
 
-  void set_progress(std::string message, int progress) {
+  void set_progress(std::string message, int progress,
+                    std::uint64_t total_downloaded = 0,
+                    std::uint64_t total_size = 0) {
     std::lock_guard lock(mutex);
     snapshot.message = std::move(message);
-    snapshot.progress = progress;
+    snapshot.progress = std::clamp(progress, 0, 100);
+    if (total_size > 0 || total_downloaded > 0) {
+      snapshot.total_bytes_downloaded = total_downloaded;
+      snapshot.total_bytes_total = total_size;
+    }
   }
 
-  void set_updates(std::vector<std::string> titles) {
+  void set_updates(std::vector<std::string> titles,
+                   std::vector<UpdateItemProgress> items = {}) {
     std::lock_guard lock(mutex);
-    snapshot.download_progress.assign(titles.size(), 0);
+    if (items.size() == titles.size())
+      snapshot.item_progress = std::move(items);
+    else
+      snapshot.item_progress.assign(titles.size(), UpdateItemProgress{});
     snapshot.updates = std::move(titles);
   }
 
-  void set_download_progress(LONG current_index, LONG percent) {
+  void set_item_progress(std::size_t index, UpdateItemProgress progress) {
     std::lock_guard lock(mutex);
-    if (current_index < 0 || static_cast<std::size_t>(current_index) >=
-                                 snapshot.download_progress.size())
-      return;
-
-    for (LONG index = 0; index < current_index; ++index)
-      snapshot.download_progress[static_cast<std::size_t>(index)] = 100;
-    snapshot.download_progress[static_cast<std::size_t>(current_index)] =
-        std::clamp(percent, 0L, 100L);
+    if (index < snapshot.item_progress.size())
+      snapshot.item_progress[index] = progress;
   }
 
-  void complete_download_progress() {
+  void set_all_item_progress(std::vector<UpdateItemProgress> items) {
     std::lock_guard lock(mutex);
-    std::fill(snapshot.download_progress.begin(),
-              snapshot.download_progress.end(), 100);
+    if (items.size() == snapshot.updates.size())
+      snapshot.item_progress = std::move(items);
+  }
+
+  void mark_all_downloaded() {
+    std::lock_guard lock(mutex);
+    for (auto &item : snapshot.item_progress) {
+      item.status = UpdateItemStatus::downloaded;
+      item.percent = 100;
+    }
   }
 
   void set_accepted_eulas(std::vector<UpdateSnapshot::Eula> eulas) {
@@ -368,6 +399,14 @@ private:
         command = Command::install;
         snapshot.operation = UpdateTaskState::downloading;
         snapshot.message = "Downloading updates...";
+        snapshot.total_bytes_downloaded = 0;
+        snapshot.total_bytes_total = 0;
+        for (auto &item : snapshot.item_progress) {
+          if (item.status != UpdateItemStatus::downloaded) {
+            item.status = UpdateItemStatus::queued;
+            item.percent = 0;
+          }
+        }
       }
     }
 
@@ -569,7 +608,23 @@ private:
 
     log_event(std::format("Starting simulated download of {} update(s).",
                           titles.size()));
+    std::vector<UpdateItemProgress> items(
+        titles.size(), UpdateItemProgress{UpdateItemStatus::queued, 0, 0, 0});
+    set_all_item_progress(items);
+    constexpr std::uint64_t kFakeUpdateBytes = 50ULL * 1024ULL * 1024ULL;
+    const std::uint64_t total_bytes =
+        kFakeUpdateBytes * static_cast<std::uint64_t>(titles.size());
+
     for (std::size_t index = 0; index < titles.size(); ++index) {
+      items[index] = {UpdateItemStatus::initializing, 0, 0, kFakeUpdateBytes};
+      set_item_progress(index, items[index]);
+      if (!wait_for_fake_step()) {
+        set_status(UpdateTaskState::cancelled,
+                   "Simulated update download cancelled.");
+        log_event("Simulated update download cancelled.");
+        return;
+      }
+
       for (int percent = 10; percent <= 100; percent += 10) {
         if (!wait_for_fake_step()) {
           set_status(UpdateTaskState::cancelled,
@@ -577,26 +632,44 @@ private:
           log_event("Simulated update download cancelled.");
           return;
         }
-        set_download_progress(static_cast<LONG>(index), percent);
+        const std::uint64_t item_done =
+            (kFakeUpdateBytes * static_cast<std::uint64_t>(percent)) / 100ULL;
+        const std::uint64_t overall_done =
+            static_cast<std::uint64_t>(index) * kFakeUpdateBytes + item_done;
+        items[index] = {percent == 100 ? UpdateItemStatus::downloaded
+                                       : UpdateItemStatus::downloading,
+                        percent, item_done, kFakeUpdateBytes};
+        set_item_progress(index, items[index]);
         const int overall = static_cast<int>(
             (index * 100 + static_cast<std::size_t>(percent)) / titles.size());
-        set_progress("Downloading updates...", overall);
+        set_progress("Downloading updates...", overall, overall_done,
+                     total_bytes);
       }
     }
-    complete_download_progress();
+    mark_all_downloaded();
     log_event("Simulated updates downloaded successfully.");
 
     set_status(UpdateTaskState::installing, "Installing updates...", 0);
     log_event(std::format("Starting simulated installation of {} update(s).",
                           titles.size()));
-    for (int progress = 10; progress <= 100; progress += 10) {
-      if (!wait_for_fake_step()) {
-        set_status(UpdateTaskState::cancelled,
-                   "Simulated update installation cancelled.");
-        log_event("Simulated update installation cancelled.");
-        return;
+    for (std::size_t index = 0; index < titles.size(); ++index) {
+      for (int percent = 20; percent <= 100; percent += 20) {
+        if (!wait_for_fake_step()) {
+          set_status(UpdateTaskState::cancelled,
+                     "Simulated update installation cancelled.");
+          log_event("Simulated update installation cancelled.");
+          return;
+        }
+        items[index].status = percent == 100
+                                  ? (index == 0 ? UpdateItemStatus::reboot_required
+                                                : UpdateItemStatus::installed)
+                                  : UpdateItemStatus::installing;
+        items[index].percent = percent;
+        set_item_progress(index, items[index]);
+        const int overall = static_cast<int>(
+            (index * 100 + static_cast<std::size_t>(percent)) / titles.size());
+        set_progress("Installing updates...", overall);
       }
-      set_progress("Installing updates...", progress);
     }
 
     set_status(UpdateTaskState::completed,
@@ -806,6 +879,7 @@ private:
                        IUpdateCollection *destination,
                        std::unordered_set<std::string> &seen_keys,
                        std::vector<std::string> &titles,
+                       std::vector<UpdateItemProgress> &item_progress,
                        std::vector<UpdateSnapshot::Eula> &accepted_eulas) {
     if (source == nullptr)
       return;
@@ -850,7 +924,16 @@ private:
       }
 
       titles.push_back(title_utf8);
-      log_event(std::format("Available update: {}", titles.back()));
+      VARIANT_BOOL is_downloaded = VARIANT_FALSE;
+      const bool already_downloaded =
+          SUCCEEDED(update->get_IsDownloaded(&is_downloaded)) &&
+          is_downloaded == VARIANT_TRUE;
+      item_progress.push_back(
+          {already_downloaded ? UpdateItemStatus::downloaded
+                              : UpdateItemStatus::pending,
+           already_downloaded ? 100 : 0, 0, 0});
+      log_event(std::format("Available update: {}{}", titles.back(),
+                            already_downloaded ? " (already downloaded)" : ""));
 
       VARIANT_BOOL eula_accepted = VARIANT_FALSE;
       const HRESULT eula_status = update->get_EulaAccepted(&eula_accepted);
@@ -914,6 +997,7 @@ private:
 
     std::unordered_set<std::string> seen_keys;
     std::vector<std::string> titles;
+    std::vector<UpdateItemProgress> item_progress;
     std::vector<UpdateSnapshot::Eula> accepted_eulas;
 
     log_event("Searching for standard Windows and driver updates...");
@@ -947,7 +1031,7 @@ private:
       }
     }
     collect_updates(primary_results.get(), combined_updates.get(), seen_keys,
-                    titles, accepted_eulas);
+                    titles, item_progress, accepted_eulas);
 
     log_event("Searching for optional and additional updates...");
     ComPtr<IUpdateCollection> optional_results;
@@ -965,20 +1049,21 @@ private:
           error_message));
     } else {
       collect_updates(optional_results.get(), combined_updates.get(), seen_keys,
-                      titles, accepted_eulas);
+                      titles, item_progress, accepted_eulas);
     }
 
     combined_updates->AddRef();
     updates.attach(combined_updates.get());
 
     const LONG count = static_cast<LONG>(titles.size());
-    set_updates(std::move(titles));
+    set_updates(std::move(titles), std::move(item_progress));
     set_accepted_eulas(std::move(accepted_eulas));
     const bool pending_reboot = count == 0 && query_system_reboot_pending();
     finish_search(count, pending_reboot);
   }
 
-  bool wait_for_download(IDownloadJob *job) {
+  bool wait_for_download(IDownloadJob *job,
+                         const std::vector<LONG> &index_map) {
     bool abort_requested = false;
     while (true) {
       VARIANT_BOOL completed = VARIANT_FALSE;
@@ -992,19 +1077,112 @@ private:
 
       ComPtr<IDownloadProgress> progress;
       hr = job->GetProgress(progress.put());
-      if (SUCCEEDED(hr)) {
+      if (SUCCEEDED(hr) && progress) {
         LONG percent = 0;
-        if (SUCCEEDED(progress->get_PercentComplete(&percent))) {
-          set_progress("Downloading updates...", percent);
+        const bool has_percent = SUCCEEDED(progress->get_PercentComplete(&percent));
+
+        DECIMAL total_done_dec{};
+        DECIMAL total_all_dec{};
+        std::uint64_t total_done = 0;
+        std::uint64_t total_all = 0;
+        if (SUCCEEDED(progress->get_TotalBytesDownloaded(&total_done_dec)))
+          total_done = DecimalToU64(total_done_dec);
+        if (SUCCEEDED(progress->get_TotalBytesToDownload(&total_all_dec)))
+          total_all = DecimalToU64(total_all_dec);
+
+        LONG overall = has_percent ? std::clamp(percent, 0L, 100L) : 0;
+        if (overall == 0 && total_all > 0) {
+          overall = static_cast<LONG>(
+              std::min<std::uint64_t>(100ULL, (total_done * 100ULL) / total_all));
         }
+        if (has_percent || total_all > 0)
+          set_progress("Downloading updates...", static_cast<int>(overall),
+                       total_done, total_all);
 
         LONG current_index = -1;
         LONG current_percent = 0;
-        if (SUCCEEDED(progress->get_CurrentUpdateIndex(&current_index)) &&
-            SUCCEEDED(
-                progress->get_CurrentUpdatePercentComplete(&current_percent))) {
-          set_download_progress(current_index, current_percent);
+        DownloadPhase phase = dphDownloading;
+        const bool has_current_index =
+            SUCCEEDED(progress->get_CurrentUpdateIndex(&current_index));
+        const bool has_current_percent =
+            SUCCEEDED(progress->get_CurrentUpdatePercentComplete(&current_percent));
+        const bool has_phase =
+            SUCCEEDED(progress->get_CurrentUpdateDownloadPhase(&phase));
+
+        DECIMAL cur_done_dec{};
+        DECIMAL cur_all_dec{};
+        std::uint64_t cur_done = 0;
+        std::uint64_t cur_all = 0;
+        if (SUCCEEDED(progress->get_CurrentUpdateBytesDownloaded(&cur_done_dec)))
+          cur_done = DecimalToU64(cur_done_dec);
+        if (SUCCEEDED(progress->get_CurrentUpdateBytesToDownload(&cur_all_dec)))
+          cur_all = DecimalToU64(cur_all_dec);
+
+        std::vector<UpdateItemProgress> snapshot_items;
+        {
+          std::lock_guard lock(mutex);
+          snapshot_items = snapshot.item_progress;
         }
+
+        for (std::size_t dl_idx = 0; dl_idx < index_map.size(); ++dl_idx) {
+          const LONG snap_idx = index_map[dl_idx];
+          if (snap_idx < 0 ||
+              static_cast<std::size_t>(snap_idx) >= snapshot_items.size()) {
+            continue;
+          }
+          auto &item = snapshot_items[static_cast<std::size_t>(snap_idx)];
+
+          OperationResultCode item_code = orcNotStarted;
+          ComPtr<IUpdateDownloadResult> item_res;
+          const bool got_res =
+              SUCCEEDED(progress->GetUpdateResult(static_cast<LONG>(dl_idx),
+                                                  item_res.put())) &&
+              item_res && SUCCEEDED(item_res->get_ResultCode(&item_code));
+
+          if (got_res && (item_code == orcSucceeded ||
+                          item_code == orcSucceededWithErrors)) {
+            item.status = UpdateItemStatus::downloaded;
+            item.percent = 100;
+            continue;
+          }
+          if (got_res &&
+              (item_code == orcFailed || item_code == orcAborted)) {
+            item.status = UpdateItemStatus::failed;
+            continue;
+          }
+
+          const LONG dl_long = static_cast<LONG>(dl_idx);
+          const bool is_current =
+              (has_current_index && dl_long == current_index) ||
+              (got_res && item_code == orcInProgress);
+
+          if (is_current) {
+            int pct = has_current_percent
+                          ? static_cast<int>(std::clamp(current_percent, 0L, 100L))
+                          : item.percent;
+            if (pct == 0 && cur_all > 0) {
+              pct = static_cast<int>(
+                  std::min<std::uint64_t>(100ULL, (cur_done * 100ULL) / cur_all));
+            }
+            if (has_phase && phase == dphInitializing && cur_done == 0 && pct == 0) {
+              item.status = UpdateItemStatus::initializing;
+            } else if (has_phase && phase == dphVerifying) {
+              item.status = UpdateItemStatus::verifying;
+            } else {
+              item.status = UpdateItemStatus::downloading;
+            }
+            item.percent = pct;
+            item.bytes_downloaded = cur_done;
+            item.bytes_total = cur_all;
+          } else if (has_current_index && dl_long < current_index && !got_res) {
+            item.status = UpdateItemStatus::downloaded;
+            item.percent = 100;
+          } else {
+            item.status = UpdateItemStatus::queued;
+            item.percent = 0;
+          }
+        }
+        set_all_item_progress(std::move(snapshot_items));
       }
 
       if (completed == VARIANT_TRUE)
@@ -1018,7 +1196,25 @@ private:
     }
   }
 
-  bool wait_for_installation(IInstallationJob *job) {
+  bool wait_for_retry_delay(int delay_seconds, std::size_t retry_count,
+                            int next_attempt, int total_attempts) {
+    for (int remaining = delay_seconds; remaining > 0; --remaining) {
+      set_progress(std::format(
+                       "Waiting {}s to retry {} update{} (attempt {}/{})...",
+                       remaining, retry_count, retry_count == 1 ? "" : "s",
+                       next_attempt, total_attempts),
+                   0);
+      std::unique_lock lock(mutex);
+      condition.wait_for(lock, std::chrono::seconds(1),
+                         [this] { return stopping || cancel_requested; });
+      if (stopping || cancel_requested)
+        return false;
+    }
+    return true;
+  }
+
+  bool wait_for_installation(IInstallationJob *job,
+                             const std::vector<LONG> &index_map) {
     bool abort_requested = false;
     while (true) {
       VARIANT_BOOL completed = VARIANT_FALSE;
@@ -1032,11 +1228,72 @@ private:
 
       ComPtr<IInstallationProgress> progress;
       hr = job->GetProgress(progress.put());
-      if (SUCCEEDED(hr)) {
+      if (SUCCEEDED(hr) && progress) {
         LONG percent = 0;
         if (SUCCEEDED(progress->get_PercentComplete(&percent))) {
           set_progress("Installing updates...", percent);
         }
+
+        LONG current_index = -1;
+        LONG current_percent = 0;
+        const bool has_current_index =
+            SUCCEEDED(progress->get_CurrentUpdateIndex(&current_index));
+        const bool has_current_percent = SUCCEEDED(
+            progress->get_CurrentUpdatePercentComplete(&current_percent));
+
+        std::vector<UpdateItemProgress> snapshot_items;
+        {
+          std::lock_guard lock(mutex);
+          snapshot_items = snapshot.item_progress;
+        }
+
+        for (std::size_t inst_idx = 0; inst_idx < index_map.size();
+             ++inst_idx) {
+          const LONG snap_idx = index_map[inst_idx];
+          if (snap_idx < 0 ||
+              static_cast<std::size_t>(snap_idx) >= snapshot_items.size()) {
+            continue;
+          }
+          auto &item = snapshot_items[static_cast<std::size_t>(snap_idx)];
+          if (item.status == UpdateItemStatus::installed ||
+              item.status == UpdateItemStatus::reboot_required) {
+            continue;
+          }
+
+          const LONG inst_long = static_cast<LONG>(inst_idx);
+          OperationResultCode item_code = orcNotStarted;
+          ComPtr<IUpdateInstallationResult> item_res;
+          const bool got_res =
+              SUCCEEDED(progress->GetUpdateResult(inst_long, item_res.put())) &&
+              item_res && SUCCEEDED(item_res->get_ResultCode(&item_code));
+
+          if (got_res && (item_code == orcSucceeded ||
+                          item_code == orcSucceededWithErrors)) {
+            VARIANT_BOOL item_reboot = VARIANT_FALSE;
+            const bool needs_reboot =
+                SUCCEEDED(item_res->get_RebootRequired(&item_reboot)) &&
+                item_reboot == VARIANT_TRUE;
+            item.status = needs_reboot ? UpdateItemStatus::reboot_required
+                                       : UpdateItemStatus::installed;
+            item.percent = 100;
+          } else if (got_res &&
+                     (item_code == orcFailed || item_code == orcAborted)) {
+            item.status = UpdateItemStatus::failed;
+          } else if ((has_current_index && inst_long == current_index) ||
+                     (got_res && item_code == orcInProgress)) {
+            item.status = UpdateItemStatus::installing;
+            if (has_current_percent)
+              item.percent =
+                  static_cast<int>(std::clamp(current_percent, 0L, 100L));
+          } else if (has_current_index && inst_long < current_index && !got_res) {
+            item.status = UpdateItemStatus::installed;
+            item.percent = 100;
+          } else {
+            item.status = UpdateItemStatus::downloaded;
+            item.percent = 100;
+          }
+        }
+        set_all_item_progress(std::move(snapshot_items));
       }
 
       if (completed == VARIANT_TRUE)
@@ -1114,179 +1371,465 @@ private:
     log_event(
         "All update license agreements are accepted; preparing downloads.");
 
-    ComPtr<IUpdateDownloader> downloader;
-    hr = session->CreateUpdateDownloader(downloader.put());
+    CLSID coll_clsid{};
+    hr = CLSIDFromProgID(L"Microsoft.Update.UpdateColl", &coll_clsid);
     if (FAILED(hr)) {
       set_status(UpdateTaskState::failed,
-                 FormatHresult("Creating update downloader", hr));
+                 FormatHresult("Locating update collection", hr));
       return;
     }
-    hr = downloader->put_Updates(updates.get());
+    ComPtr<IUpdateCollection> download_updates;
+    hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
+                          __uuidof(IUpdateCollection),
+                          reinterpret_cast<void **>(download_updates.put()));
     if (FAILED(hr)) {
       set_status(UpdateTaskState::failed,
-                 FormatHresult("Preparing update downloads", hr));
+                 FormatHresult("Creating download update collection", hr));
       return;
     }
 
-    VARIANT state;
-    VariantInit(&state);
-    ComPtr<IDispatch> download_callback;
-    download_callback.attach(new (std::nothrow) AutomationCallback());
-    if (!download_callback) {
-      set_status(UpdateTaskState::failed,
-                 "Could not create update download callback.");
-      return;
-    }
-    ComPtr<IDownloadJob> download_job;
-    log_event(std::format("Starting download of {} update(s).", update_count));
-    hr = downloader->BeginDownload(download_callback.get(),
-                                   download_callback.get(), state,
-                                   download_job.put());
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Starting update downloads", hr));
-      return;
-    }
-    log_event("Update download started.");
-    if (!wait_for_download(download_job.get())) {
-      download_job->CleanUp();
-      return;
-    }
+    std::vector<LONG> download_index_map;
+    std::vector<UpdateItemProgress> initial_items(
+        static_cast<std::size_t>(update_count));
+    for (LONG index = 0; index < update_count; ++index) {
+      ComPtr<IUpdate> update;
+      hr = updates->get_Item(index, update.put());
+      if (FAILED(hr) || !update)
+        continue;
 
-    ComPtr<IDownloadResult> download_result;
-    hr = downloader->EndDownload(download_job.get(), download_result.put());
-    download_job->CleanUp();
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Finishing update downloads", hr));
-      return;
-    }
-    if (cancellation_requested()) {
-      set_status(UpdateTaskState::cancelled, "Update download cancelled.");
-      log_event("Update download cancelled.");
-      return;
-    }
+      VARIANT_BOOL is_downloaded = VARIANT_FALSE;
+      const bool already_downloaded =
+          SUCCEEDED(update->get_IsDownloaded(&is_downloaded)) &&
+          is_downloaded == VARIANT_TRUE;
+      if (already_downloaded) {
+        initial_items[static_cast<std::size_t>(index)] = {
+            UpdateItemStatus::downloaded, 100, 0, 0};
+        continue;
+      }
 
-    OperationResultCode download_code = orcNotStarted;
-    hr = download_result->get_ResultCode(&download_code);
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Reading download result", hr));
-      return;
-    }
-    if (download_code == orcFailed) {
-      set_status(UpdateTaskState::failed,
-                 "One or more updates could not be downloaded.");
-      return;
-    }
-    if (download_code == orcSucceededWithErrors) {
-      set_status(UpdateTaskState::failed,
-                 "Some updates could not be downloaded; installation was not "
-                 "started.");
-      return;
-    }
-    complete_download_progress();
-    log_event("All updates downloaded successfully.");
-
-    set_status(UpdateTaskState::installing, "Installing updates...", 0);
-    log_event(
-        std::format("Starting installation of {} update(s).", update_count));
-    ComPtr<IUpdateInstaller> installer;
-    hr = session->CreateUpdateInstaller(installer.put());
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Creating update installer", hr));
-      return;
-    }
-    hr = installer->put_Updates(updates.get());
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Preparing update installation", hr));
-      return;
-    }
-
-    VARIANT install_state;
-    VariantInit(&install_state);
-    ComPtr<IDispatch> installation_callback;
-    installation_callback.attach(new (std::nothrow) AutomationCallback());
-    if (!installation_callback) {
-      set_status(UpdateTaskState::failed,
-                 "Could not create update installation callback.");
-      return;
-    }
-    ComPtr<IInstallationJob> install_job;
-    hr = installer->BeginInstall(installation_callback.get(),
-                                 installation_callback.get(), install_state,
-                                 install_job.put());
-    if (FAILED(hr)) {
-      const bool blocked_by_reboot =
-          hr == static_cast<HRESULT>(0x80240016) ||
-          query_system_reboot_pending();
-      if (blocked_by_reboot) {
-        set_status(UpdateTaskState::completed,
-                   "A pending restart is blocking update installation.", 100,
-                   true);
-        log_event("Installation requires a pending system restart first.");
+      LONG added_idx = 0;
+      hr = download_updates->Add(update.get(), &added_idx);
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Queueing update for download", hr));
         return;
       }
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Starting update installation", hr));
-      return;
+      download_index_map.push_back(index);
+      initial_items[static_cast<std::size_t>(index)] = {
+          UpdateItemStatus::queued, 0, 0, 0};
     }
-    log_event("Update installation started.");
-    if (!wait_for_installation(install_job.get())) {
+    set_all_item_progress(std::move(initial_items));
+
+    if (download_index_map.empty()) {
+      log_event("All updates are already downloaded in the local cache.");
+      mark_all_downloaded();
+    } else {
+      ComPtr<IUpdateDownloader> downloader;
+      hr = session->CreateUpdateDownloader(downloader.put());
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Creating update downloader", hr));
+        return;
+      }
+      hr = downloader->put_Updates(download_updates.get());
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Preparing update downloads", hr));
+        return;
+      }
+
+      VARIANT state;
+      VariantInit(&state);
+      ComPtr<IDispatch> download_callback;
+      download_callback.attach(new (std::nothrow) AutomationCallback());
+      if (!download_callback) {
+        set_status(UpdateTaskState::failed,
+                   "Could not create update download callback.");
+        return;
+      }
+      ComPtr<IDownloadJob> download_job;
+      log_event(std::format("Starting download of {} update(s) ({} cached).",
+                            download_index_map.size(),
+                            static_cast<std::size_t>(update_count) -
+                                download_index_map.size()));
+      hr = downloader->BeginDownload(download_callback.get(),
+                                     download_callback.get(), state,
+                                     download_job.put());
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Starting update downloads", hr));
+        return;
+      }
+      log_event("Update download started.");
+      if (!wait_for_download(download_job.get(), download_index_map)) {
+        download_job->CleanUp();
+        return;
+      }
+
+      ComPtr<IDownloadResult> download_result;
+      hr = downloader->EndDownload(download_job.get(), download_result.put());
+      download_job->CleanUp();
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Finishing update downloads", hr));
+        return;
+      }
+      if (cancellation_requested()) {
+        set_status(UpdateTaskState::cancelled, "Update download cancelled.");
+        log_event("Update download cancelled.");
+        return;
+      }
+
+      OperationResultCode download_code = orcNotStarted;
+      hr = download_result->get_ResultCode(&download_code);
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Reading download result", hr));
+        return;
+      }
+
+      {
+        std::vector<UpdateItemProgress> final_dl_items;
+        std::vector<std::string> titles_copy;
+        {
+          std::lock_guard lock(mutex);
+          final_dl_items = snapshot.item_progress;
+          titles_copy = snapshot.updates;
+        }
+        for (std::size_t dl_idx = 0; dl_idx < download_index_map.size();
+             ++dl_idx) {
+          const LONG snap_idx = download_index_map[dl_idx];
+          if (snap_idx < 0 ||
+              static_cast<std::size_t>(snap_idx) >= final_dl_items.size()) {
+            continue;
+          }
+          auto &item = final_dl_items[static_cast<std::size_t>(snap_idx)];
+          ComPtr<IUpdateDownloadResult> item_res;
+          OperationResultCode item_code = orcNotStarted;
+          LONG item_hr = 0;
+          if (SUCCEEDED(download_result->GetUpdateResult(
+                  static_cast<LONG>(dl_idx), item_res.put())) &&
+              item_res && SUCCEEDED(item_res->get_ResultCode(&item_code))) {
+            item_res->get_HResult(&item_hr);
+            if (item_code == orcSucceeded ||
+                item_code == orcSucceededWithErrors) {
+              item.status = UpdateItemStatus::downloaded;
+              item.percent = 100;
+            } else {
+              item.status = UpdateItemStatus::failed;
+              const std::string &title =
+                  static_cast<std::size_t>(snap_idx) < titles_copy.size()
+                      ? titles_copy[static_cast<std::size_t>(snap_idx)]
+                      : "Unknown update";
+              log_event(std::format(
+                  "Download failed for '{}' (code {}, HRESULT 0x{:08X}).",
+                  title, static_cast<int>(item_code),
+                  static_cast<unsigned long>(item_hr)));
+            }
+          }
+        }
+        set_all_item_progress(std::move(final_dl_items));
+      }
+
+      if (download_code == orcFailed) {
+        set_status(UpdateTaskState::failed,
+                   "One or more updates could not be downloaded.");
+        return;
+      }
+      if (download_code == orcSucceededWithErrors) {
+        set_status(UpdateTaskState::failed,
+                   "Some updates could not be downloaded; installation was not "
+                   "started.");
+        return;
+      }
+      mark_all_downloaded();
+      log_event("All updates downloaded successfully.");
+    }
+
+    constexpr int kInstallRetryDelaySeconds = 20;
+    constexpr int kMaxInstallRetries = 2;
+
+    ComPtr<IUpdateCollection> install_updates;
+    install_updates.attach(updates.get());
+    updates->AddRef();
+
+    std::vector<LONG> install_index_map;
+    install_index_map.reserve(static_cast<std::size_t>(update_count));
+    for (LONG index = 0; index < update_count; ++index)
+      install_index_map.push_back(index);
+
+    bool any_reboot_required = false;
+    OperationResultCode last_install_code = orcNotStarted;
+
+    for (int attempt = 0; attempt <= kMaxInstallRetries; ++attempt) {
+      if (attempt > 0) {
+        std::vector<UpdateItemProgress> retry_items;
+        {
+          std::lock_guard lock(mutex);
+          retry_items = snapshot.item_progress;
+        }
+        for (LONG snap_idx : install_index_map) {
+          if (snap_idx >= 0 &&
+              static_cast<std::size_t>(snap_idx) < retry_items.size()) {
+            retry_items[static_cast<std::size_t>(snap_idx)].status =
+                UpdateItemStatus::downloaded;
+            retry_items[static_cast<std::size_t>(snap_idx)].percent = 100;
+          }
+        }
+        set_all_item_progress(std::move(retry_items));
+      }
+
+      set_status(UpdateTaskState::installing, "Installing updates...", 0);
+      log_event(std::format(
+          "Starting installation of {} update(s) (attempt {}/{}).",
+          install_index_map.size(), attempt + 1, kMaxInstallRetries + 1));
+
+      ComPtr<IUpdateInstaller> installer;
+      hr = session->CreateUpdateInstaller(installer.put());
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Creating update installer", hr));
+        return;
+      }
+      hr = installer->put_Updates(install_updates.get());
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Preparing update installation", hr));
+        return;
+      }
+
+      VARIANT install_state;
+      VariantInit(&install_state);
+      ComPtr<IDispatch> installation_callback;
+      installation_callback.attach(new (std::nothrow) AutomationCallback());
+      if (!installation_callback) {
+        set_status(UpdateTaskState::failed,
+                   "Could not create update installation callback.");
+        return;
+      }
+      ComPtr<IInstallationJob> install_job;
+      hr = installer->BeginInstall(installation_callback.get(),
+                                   installation_callback.get(), install_state,
+                                   install_job.put());
+      if (FAILED(hr)) {
+        const bool reboot_pending = query_system_reboot_pending();
+        if (reboot_pending) {
+          set_status(UpdateTaskState::completed,
+                     "A pending restart is blocking update installation.", 100,
+                     true);
+          log_event("Installation requires a pending system restart first.");
+          return;
+        }
+        if (attempt < kMaxInstallRetries) {
+          log_event(std::format(
+              "{}; waiting {} seconds before retrying...",
+              FormatHresult("Starting update installation", hr),
+              kInstallRetryDelaySeconds));
+          if (!wait_for_retry_delay(kInstallRetryDelaySeconds,
+                                    install_index_map.size(), attempt + 2,
+                                    kMaxInstallRetries + 1)) {
+            set_status(UpdateTaskState::cancelled,
+                       "Update installation cancelled.");
+            log_event("Update installation cancelled during retry wait.");
+            return;
+          }
+          continue;
+        }
+        if (hr == static_cast<HRESULT>(0x80240016)) {
+          set_status(UpdateTaskState::completed,
+                     "A pending restart is blocking update installation.", 100,
+                     true);
+          log_event("Installation requires a pending system restart first.");
+          return;
+        }
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Starting update installation", hr));
+        return;
+      }
+      log_event("Update installation started.");
+      if (!wait_for_installation(install_job.get(), install_index_map)) {
+        install_job->CleanUp();
+        return;
+      }
+
+      ComPtr<IInstallationResult> install_result;
+      hr = installer->EndInstall(install_job.get(), install_result.put());
       install_job->CleanUp();
-      return;
+      if (FAILED(hr)) {
+        if (attempt < kMaxInstallRetries && !cancellation_requested() &&
+            !query_system_reboot_pending()) {
+          log_event(std::format(
+              "{}; waiting {} seconds before retrying...",
+              FormatHresult("Finishing update installation", hr),
+              kInstallRetryDelaySeconds));
+          if (!wait_for_retry_delay(kInstallRetryDelaySeconds,
+                                    install_index_map.size(), attempt + 2,
+                                    kMaxInstallRetries + 1)) {
+            set_status(UpdateTaskState::cancelled,
+                       "Update installation cancelled.");
+            log_event("Update installation cancelled during retry wait.");
+            return;
+          }
+          continue;
+        }
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Finishing update installation", hr));
+        return;
+      }
+      if (cancellation_requested()) {
+        set_status(UpdateTaskState::cancelled, "Update installation cancelled.");
+        log_event("Update installation cancelled.");
+        return;
+      }
+
+      hr = install_result->get_ResultCode(&last_install_code);
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Reading installation result", hr));
+        return;
+      }
+
+      VARIANT_BOOL reboot_required = VARIANT_FALSE;
+      hr = install_result->get_RebootRequired(&reboot_required);
+      if (FAILED(hr)) {
+        set_status(UpdateTaskState::failed,
+                   FormatHresult("Checking restart requirement", hr));
+        return;
+      }
+      if (reboot_required == VARIANT_TRUE)
+        any_reboot_required = true;
+
+      std::vector<LONG> failed_indices;
+      {
+        std::vector<UpdateItemProgress> final_install_items;
+        std::vector<std::string> titles_copy;
+        {
+          std::lock_guard lock(mutex);
+          final_install_items = snapshot.item_progress;
+          titles_copy = snapshot.updates;
+        }
+        for (std::size_t inst_idx = 0; inst_idx < install_index_map.size();
+             ++inst_idx) {
+          const LONG snap_idx = install_index_map[inst_idx];
+          if (snap_idx < 0 ||
+              static_cast<std::size_t>(snap_idx) >= final_install_items.size()) {
+            continue;
+          }
+          auto &item = final_install_items[static_cast<std::size_t>(snap_idx)];
+          ComPtr<IUpdateInstallationResult> item_res;
+          OperationResultCode item_code = orcNotStarted;
+          LONG item_hr = 0;
+          VARIANT_BOOL item_reboot = VARIANT_FALSE;
+          if (SUCCEEDED(install_result->GetUpdateResult(
+                  static_cast<LONG>(inst_idx), item_res.put())) &&
+              item_res && SUCCEEDED(item_res->get_ResultCode(&item_code))) {
+            item_res->get_HResult(&item_hr);
+            const bool item_needs_reboot =
+                SUCCEEDED(item_res->get_RebootRequired(&item_reboot)) &&
+                item_reboot == VARIANT_TRUE;
+            if (item_needs_reboot)
+              any_reboot_required = true;
+            if (item_code == orcSucceeded ||
+                item_code == orcSucceededWithErrors) {
+              item.status = item_needs_reboot ? UpdateItemStatus::reboot_required
+                                              : UpdateItemStatus::installed;
+              item.percent = 100;
+            } else {
+              item.status = UpdateItemStatus::failed;
+              failed_indices.push_back(snap_idx);
+              const std::string &title =
+                  static_cast<std::size_t>(snap_idx) < titles_copy.size()
+                      ? titles_copy[static_cast<std::size_t>(snap_idx)]
+                      : "Unknown update";
+              log_event(std::format(
+                  "Installation failed for '{}' (code {}, HRESULT 0x{:08X}).",
+                  title, static_cast<int>(item_code),
+                  static_cast<unsigned long>(item_hr)));
+            }
+          }
+        }
+        set_all_item_progress(std::move(final_install_items));
+      }
+
+      if (failed_indices.empty() || attempt >= kMaxInstallRetries ||
+          query_system_reboot_pending()) {
+        break;
+      }
+
+      ComPtr<IUpdateCollection> retry_collection;
+      hr = CoCreateInstance(coll_clsid, nullptr, CLSCTX_INPROC_SERVER,
+                            __uuidof(IUpdateCollection),
+                            reinterpret_cast<void **>(retry_collection.put()));
+      if (FAILED(hr) || !retry_collection)
+        break;
+
+      std::vector<LONG> next_index_map;
+      for (LONG snap_idx : failed_indices) {
+        ComPtr<IUpdate> failed_update;
+        if (SUCCEEDED(updates->get_Item(snap_idx, failed_update.put())) &&
+            failed_update) {
+          LONG added_idx = 0;
+          if (SUCCEEDED(retry_collection->Add(failed_update.get(), &added_idx)))
+            next_index_map.push_back(snap_idx);
+        }
+      }
+      if (next_index_map.empty())
+        break;
+
+      log_event(std::format(
+          "{} update(s) failed to install; waiting {} seconds before retry "
+          "({}/{})...",
+          next_index_map.size(), kInstallRetryDelaySeconds, attempt + 2,
+          kMaxInstallRetries + 1));
+      if (!wait_for_retry_delay(kInstallRetryDelaySeconds,
+                                next_index_map.size(), attempt + 2,
+                                kMaxInstallRetries + 1)) {
+        set_status(UpdateTaskState::cancelled, "Update installation cancelled.");
+        log_event("Update installation cancelled during retry wait.");
+        return;
+      }
+
+      install_updates.reset();
+      install_updates.attach(retry_collection.get());
+      retry_collection->AddRef();
+      install_index_map = std::move(next_index_map);
     }
 
-    ComPtr<IInstallationResult> install_result;
-    hr = installer->EndInstall(install_job.get(), install_result.put());
-    install_job->CleanUp();
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Finishing update installation", hr));
-      return;
-    }
-    if (cancellation_requested()) {
-      set_status(UpdateTaskState::cancelled, "Update installation cancelled.");
-      log_event("Update installation cancelled.");
-      return;
-    }
-
-    OperationResultCode install_code = orcNotStarted;
-    hr = install_result->get_ResultCode(&install_code);
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Reading installation result", hr));
-      return;
+    std::size_t installed_count = 0;
+    std::size_t failed_count = 0;
+    {
+      std::lock_guard lock(mutex);
+      for (const auto &item : snapshot.item_progress) {
+        if (item.status == UpdateItemStatus::installed ||
+            item.status == UpdateItemStatus::reboot_required) {
+          ++installed_count;
+        } else if (item.status == UpdateItemStatus::failed) {
+          ++failed_count;
+        }
+      }
     }
 
-    VARIANT_BOOL reboot_required = VARIANT_FALSE;
-    hr = install_result->get_RebootRequired(&reboot_required);
-    if (FAILED(hr)) {
-      set_status(UpdateTaskState::failed,
-                 FormatHresult("Checking restart requirement", hr));
-      return;
-    }
     const bool needs_reboot =
-        reboot_required == VARIANT_TRUE ||
-        (install_code == orcFailed && query_system_reboot_pending());
+        any_reboot_required ||
+        (failed_count > 0 && query_system_reboot_pending());
     std::string message;
-    if (install_code == orcSucceeded) {
+    UpdateTaskState final_state = UpdateTaskState::completed;
+    if (failed_count == 0 && last_install_code != orcFailed) {
       message = "Updates installed successfully.";
-    } else if (install_code == orcSucceededWithErrors) {
-      message = "Updates installed with some errors.";
+    } else if (installed_count > 0) {
+      message = std::format(
+          "Installed {} update(s); {} update(s) could not be installed.",
+          installed_count, failed_count);
     } else if (needs_reboot) {
       message = "A pending restart is blocking update installation.";
     } else {
       message = "Update installation did not succeed.";
+      final_state = UpdateTaskState::failed;
     }
-    if (needs_reboot && install_code != orcFailed)
+    if (needs_reboot && final_state == UpdateTaskState::completed &&
+        installed_count > 0) {
       message += " A restart is required.";
-    const UpdateTaskState final_state =
-        (install_code == orcFailed && !needs_reboot)
-            ? UpdateTaskState::failed
-            : UpdateTaskState::completed;
+    }
     set_status(final_state, message, 100, needs_reboot);
     if (final_state == UpdateTaskState::completed)
       log_event(message);

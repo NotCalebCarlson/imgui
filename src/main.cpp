@@ -22,6 +22,12 @@ static ID3D11Device*            g_pd3dDevice = nullptr;
 static ID3D11DeviceContext*     g_pd3dDeviceContext = nullptr;
 static IDXGISwapChain*          g_pSwapChain = nullptr;
 static ID3D11RenderTargetView*  g_mainRenderTargetView = nullptr;
+static constexpr UINT_PTR       kResizeTimerId = 1;
+static bool                     g_imgui_ready = false;
+static bool                     g_show_demo = false;
+static bool                     g_rendering_frame = false;
+
+void RenderMainFrame();
 
 bool CreateDeviceD3D(HWND hWnd);
 void CleanupDeviceD3D();
@@ -302,6 +308,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
+    g_show_demo = startup_options.show_demo;
+    g_imgui_ready = true;
     StartAutomaticTasks(startup_options);
 
     bool done = false;
@@ -315,25 +323,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         }
         if (done) break;
 
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        NewFrame();
-
-        RenderUI();
-        if (startup_options.show_demo)
-            ShowDemoWindow();
-
-        Render();
-        const float clear_color[4] = { 0.086f, 0.094f, 0.114f, 1.00f };
-        g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
-        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
-        ImGui_ImplDX11_RenderDrawData(GetDrawData());
-
-        g_pSwapChain->Present(1, 0);
+        RenderMainFrame();
         if (ShouldQuitApplication())
             done = true;
     }
 
+    g_imgui_ready = false;
     CleanupUI();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
@@ -390,11 +385,52 @@ void CleanupRenderTarget() {
     if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = nullptr; }
 }
 
+void RenderMainFrame() {
+    if (!g_imgui_ready || g_rendering_frame || g_pd3dDevice == nullptr ||
+        g_mainRenderTargetView == nullptr) {
+        return;
+    }
+    g_rendering_frame = true;
+
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    NewFrame();
+
+    RenderUI();
+    if (g_show_demo)
+        ShowDemoWindow();
+
+    Render();
+    const float clear_color[4] = { 0.086f, 0.094f, 0.114f, 1.00f };
+    g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
+    g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
+    ImGui_ImplDX11_RenderDrawData(GetDrawData());
+
+    g_pSwapChain->Present(1, 0);
+    g_rendering_frame = false;
+}
+
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
     switch (msg) {
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(560.0f * g_UiScale));
+            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(460.0f * g_UiScale));
+            return 0;
+        }
+        case WM_ENTERSIZEMOVE:
+            ::SetTimer(hWnd, kResizeTimerId, 16, nullptr);
+            return 0;
+        case WM_EXITSIZEMOVE:
+            ::KillTimer(hWnd, kResizeTimerId);
+            return 0;
+        case WM_TIMER:
+            if (wParam == kResizeTimerId)
+                RenderMainFrame();
+            return 0;
         case WM_SIZE:
             if (g_pd3dDevice != nullptr && wParam != SIZE_MINIMIZED) {
                 CleanupRenderTarget();
@@ -403,6 +439,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_DESTROY:
+            ::KillTimer(hWnd, kResizeTimerId);
             ::PostQuitMessage(0);
             return 0;
     }

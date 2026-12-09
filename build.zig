@@ -6,6 +6,7 @@ const hwinfo = "external/hwinfo/";
 const cpp_sources = [_][]const u8{
     "src/main.cpp",
     "src/ui.cpp",
+    "src/activity.cpp",
     "src/network.cpp",
     "src/log.cpp",
     "src/counter.cpp",
@@ -40,6 +41,7 @@ const cpp_sources = [_][]const u8{
 
     hwinfo ++ "src/common/cpu_sampler.cpp",
     hwinfo ++ "src/common/ram_smbios.cpp",
+    hwinfo ++ "src/common/gpu/adlx.cpp",
     hwinfo ++ "src/common/gpu/backends.cpp",
     hwinfo ++ "src/common/gpu/cuda.cpp",
     hwinfo ++ "src/common/gpu/intel.cpp",
@@ -67,6 +69,7 @@ const system_libs = [_][]const u8{
     "user32",   "kernel32", "shell32",        "dwmapi",  "wbemuuid",
     "ole32",    "oleaut32", "iphlpapi",       "ws2_32",  "pdh",
     "advapi32", "bthprops", "powrprof",       "propsys", "wlanapi",
+    "cfgmgr32", "ntdll",
 };
 
 pub fn build(b: *std.Build) void {

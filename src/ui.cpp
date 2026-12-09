@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
+#include <cstdint>
 #include <format>
 #include <string>
 
 #include "imgui.h"
 
 #include "activation.h"
+#include "activity.h"
 #include "auto_resume.h"
 #include "hardware.h"
 #include "log.h"
@@ -23,6 +25,7 @@ float g_UiScale = kDefaultUiScale;
 HardwareMonitor hardware_monitor;
 UpdateManager update_manager;
 ActivationManager activation_manager;
+SystemActivityMonitor activity_monitor;
 bool fake_mode = false;
 StartupOptions g_startup_options;
 
@@ -61,7 +64,6 @@ bool g_mdt_wait_logged = false;
 bool g_reboot_triggered = false;
 bool g_cleanup_done = false;
 bool g_should_quit = false;
-bool g_log_expanded = true;
 std::chrono::steady_clock::time_point g_countdown_start;
 std::chrono::steady_clock::time_point g_mdt_wait_start;
 std::string g_reboot_error;
@@ -219,6 +221,86 @@ float MeasureButtonWidth(const char *label) {
   return CalcTextSize(label).x + GetStyle().FramePadding.x * 2.0f;
 }
 
+std::string FormatBytes(std::uint64_t bytes) {
+  constexpr double kKb = 1024.0;
+  constexpr double kMb = kKb * 1024.0;
+  constexpr double kGb = kMb * 1024.0;
+  const double value = static_cast<double>(bytes);
+  if (value >= kGb)
+    return std::format("{:.1f} GB", value / kGb);
+  if (value >= kMb)
+    return std::format("{:.1f} MB", value / kMb);
+  if (value >= kKb)
+    return std::format("{:.0f} KB", value / kKb);
+  return std::format("{} B", bytes);
+}
+
+std::string FormatTransferRate(double bytes_per_sec) {
+  constexpr double kKb = 1024.0;
+  constexpr double kMb = kKb * 1024.0;
+  constexpr double kGb = kMb * 1024.0;
+  if (bytes_per_sec >= kGb)
+    return std::format("{:.2f} GB/s", bytes_per_sec / kGb);
+  if (bytes_per_sec >= kMb)
+    return std::format("{:.1f} MB/s", bytes_per_sec / kMb);
+  if (bytes_per_sec >= kKb)
+    return std::format("{:.0f} KB/s", bytes_per_sec / kKb);
+  return std::format("{:.0f} B/s", bytes_per_sec);
+}
+
+void RenderActivitySparklines(const ActivitySnapshot &activity) {
+  if (!BeginTable("ActivitySparklines", 2, ImGuiTableFlags_SizingStretchSame))
+    return;
+
+  TableNextRow();
+  TableNextColumn();
+  PushStyleColor(ImGuiCol_Text, kColTextMuted);
+  TextUnformatted("Net Down:");
+  PopStyleColor();
+  SameLine();
+  const std::string rate_text =
+      FormatTransferRate(activity.download_bytes_per_sec);
+  TextColored(activity.download_bytes_per_sec >= 1024.0 ? kColBlue
+                                                        : kColTextMuted,
+              "%s", rate_text.c_str());
+
+  const float net_scale_max =
+      std::max(1.0f, activity.peak_download_mbps * 1.15f);
+  PushStyleColor(ImGuiCol_FrameBg, kColInsetBg);
+  PushStyleColor(ImGuiCol_PlotLines, kColBlue);
+  PushStyleColor(ImGuiCol_PlotLinesHovered, kColBlueHover);
+  PlotLines("##NetDownSparkline", activity.download_mbps_history.data(),
+            static_cast<int>(ActivitySnapshot::kHistorySize),
+            static_cast<int>(activity.history_offset), nullptr, 0.0f,
+            net_scale_max, ImVec2(-FLT_MIN, ScalePx(26.0f)));
+  PopStyleColor(3);
+  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+    SetTooltip("System network download throughput (last 30s)\nPeak: %.1f MB/s",
+               activity.peak_download_mbps);
+  }
+
+  TableNextColumn();
+  PushStyleColor(ImGuiCol_Text, kColTextMuted);
+  TextUnformatted("CPU:");
+  PopStyleColor();
+  SameLine();
+  TextColored(activity.cpu_percent >= 5.0f ? kColGreen : kColTextMuted,
+              "%.0f%%", activity.cpu_percent);
+
+  PushStyleColor(ImGuiCol_FrameBg, kColInsetBg);
+  PushStyleColor(ImGuiCol_PlotLines, kColGreen);
+  PushStyleColor(ImGuiCol_PlotLinesHovered, kColGreen);
+  PlotLines("##CpuSparkline", activity.cpu_percent_history.data(),
+            static_cast<int>(ActivitySnapshot::kHistorySize),
+            static_cast<int>(activity.history_offset), nullptr, 0.0f, 100.0f,
+            ImVec2(-FLT_MIN, ScalePx(26.0f)));
+  PopStyleColor(3);
+  if (IsItemHovered(ImGuiHoveredFlags_DelayShort))
+    SetTooltip("Overall CPU utilization across all cores (last 30s)");
+
+  EndTable();
+}
+
 ImVec4 WithAlpha(const ImVec4 &color, float alpha) {
   return ImVec4(color.x, color.y, color.z, alpha);
 }
@@ -280,35 +362,109 @@ HeaderStatus GetHeaderStatus(const UpdateSnapshot &state) {
 }
 
 void RenderHeader(const UpdateSnapshot &update_state) {
+  const ImGuiStyle &style = GetStyle();
   const HeaderStatus status = GetHeaderStatus(update_state);
   const char *sim_label = "SIMULATION";
 
   const ImVec2 status_size = MeasureStatusBadge(status.label);
   const float sim_width =
-      fake_mode ? (MeasureStatusBadge(sim_label).x + GetStyle().ItemSpacing.x)
+      fake_mode ? (MeasureStatusBadge(sim_label).x + style.ItemSpacing.x)
                 : 0.0f;
   const float total_badges_width = status_size.x + sim_width;
+  const float log_btn_width = MeasureButtonWidth("Activity Log");
+  const float total_right_width =
+      log_btn_width + style.ItemSpacing.x + total_badges_width;
 
   const float start_y = GetCursorPosY();
   if (g_FontLarge != nullptr)
     PushFont(g_FontLarge);
   TextUnformatted("Driver & Windows Updater");
+  const float title_right_x = GetItemRectMax().x - GetWindowPos().x;
   if (g_FontLarge != nullptr)
     PopFont();
 
   const float title_height =
       g_FontLarge != nullptr ? g_FontLarge->FontSize : GetTextLineHeight();
-  const float badge_y =
-      start_y + std::max(0.0f, (title_height - status_size.y) * 0.5f);
+  const float controls_height = std::max(GetFrameHeight(), status_size.y);
+  const bool fits_on_same_line =
+      GetWindowContentRegionMax().x - (title_right_x + style.ItemSpacing.x) >=
+      total_right_width;
 
-  SetCursorPos(ImVec2(
-      GetWindowContentRegionMax().x - total_badges_width, badge_y));
+  const float controls_start_y =
+      fits_on_same_line ? start_y
+                        : (start_y + title_height + ScalePx(4.0f));
+  const float row_height =
+      fits_on_same_line ? std::max(title_height, controls_height)
+                        : controls_height;
+  const float controls_x =
+      std::max(GetStyle().WindowPadding.x,
+               GetWindowContentRegionMax().x - total_right_width);
+  const float button_y =
+      controls_start_y + std::max(0.0f, (row_height - GetFrameHeight()) * 0.5f);
+  const float badge_y =
+      controls_start_y + std::max(0.0f, (row_height - status_size.y) * 0.5f);
+
+  SetCursorPos(ImVec2(controls_x, button_y));
+  const bool has_error =
+      update_state.operation == UpdateTaskState::failed ||
+      !g_reboot_error.empty();
+  if (has_error
+          ? ColoredButton("Activity Log", kColRed, kColRedHover, kColRedActive)
+          : Button("Activity Log")) {
+    OpenPopup("Activity Log");
+  }
+
+  SetCursorPos(ImVec2(controls_x + log_btn_width + style.ItemSpacing.x, badge_y));
   if (fake_mode) {
     DrawStatusBadge(sim_label, kColAmber);
-    SameLine();
+    SameLine(0.0f, style.ItemSpacing.x);
+    SetCursorPosY(badge_y);
   }
   DrawStatusBadge(status.label, status.color);
-  SetCursorPosY(start_y + title_height + ScalePx(6.0f));
+  SetCursorPosY(controls_start_y + row_height + ScalePx(6.0f));
+
+  static bool auto_scroll_log = true;
+  bool log_modal_open = true;
+  SetNextWindowSize(ImVec2(ScalePx(720.0f), ScalePx(520.0f)),
+                    ImGuiCond_FirstUseEver);
+  SetNextWindowSizeConstraints(ImVec2(ScalePx(440.0f), ScalePx(320.0f)),
+                               ImVec2(FLT_MAX, FLT_MAX));
+  if (BeginPopupModal("Activity Log", &log_modal_open,
+                      ImGuiWindowFlags_NoSavedSettings)) {
+    const std::string log_text = application_log.str();
+    PushStyleColor(ImGuiCol_ChildBg, kColInsetBg);
+    if (BeginChild("LogScroll", ImVec2(0, -GetFrameHeightWithSpacing()),
+                   ImGuiChildFlags_Borders,
+                   ImGuiWindowFlags_HorizontalScrollbar)) {
+      const char *begin = log_text.data();
+      const char *end = begin + log_text.size();
+      while (end > begin && (end[-1] == '\n' || end[-1] == '\r'))
+        --end;
+      TextUnformatted(begin, end);
+      if (auto_scroll_log)
+        SetScrollHereY(1.0f);
+    }
+    EndChild();
+    PopStyleColor();
+
+    Checkbox("Auto-scroll", &auto_scroll_log);
+    const float actions_width =
+        MeasureButtonWidth("Copy") + style.ItemSpacing.x +
+        MeasureButtonWidth("Clear") + style.ItemSpacing.x +
+        MeasureButtonWidth("Close");
+    const float actions_x = GetWindowContentRegionMax().x - actions_width;
+    if (GetContentRegionAvail().x >= actions_width + style.ItemSpacing.x)
+      SameLine(std::max(GetCursorPosX(), actions_x));
+    if (Button("Copy"))
+      SetClipboardText(log_text.c_str());
+    SameLine();
+    if (Button("Clear"))
+      application_log.clear();
+    SameLine();
+    if (Button("Close"))
+      CloseCurrentPopup();
+    EndPopup();
+  }
 }
 
 void RenderSpecRow(const char *label, const std::string &value,
@@ -351,7 +507,9 @@ void RenderHardwareSpecs(bool use_fake_data) {
 
     const char *action_label = running ? "Stop" : "Refresh";
     const float button_width = MeasureButtonWidth(action_label);
-    SameLine(GetWindowContentRegionMax().x - button_width);
+    const float target_x = GetWindowContentRegionMax().x - button_width;
+    if (GetContentRegionAvail().x > button_width + GetStyle().ItemSpacing.x)
+      SameLine(std::max(GetCursorPosX(), target_x));
     BeginDisabled(use_fake_data);
     if (running) {
       if (ColoredButton(action_label, kColRed, kColRedHover, kColRedActive))
@@ -560,7 +718,8 @@ void RenderRebootBanner(const UpdateSnapshot &update_state) {
   }
 }
 
-void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
+void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state,
+                                   const ActivitySnapshot &activity) {
   const bool operation_in_progress =
       update_state.operation == UpdateTaskState::searching ||
       update_state.operation == UpdateTaskState::downloading ||
@@ -569,9 +728,8 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
                            !update_state.updates.empty();
 
   PushStyleColor(ImGuiCol_ChildBg, kColCardBg);
-  const bool open =
-      BeginChild("UpdatesCard", ImVec2(-FLT_MIN, 0.0f),
-                 ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+  const bool open = BeginChild("UpdatesCard", ImVec2(-FLT_MIN, -FLT_MIN),
+                               ImGuiChildFlags_Borders);
   PopStyleColor();
 
   if (open) {
@@ -584,7 +742,7 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       PopStyleColor();
     }
 
-    // Right-aligned contextual action toolbar.
+    // Right-aligned contextual action toolbar (wraps below title if narrow).
     const ImGuiStyle &style = GetStyle();
     float toolbar_width = 0.0f;
     if (operation_in_progress) {
@@ -598,7 +756,12 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
     if (!update_state.accepted_eulas.empty())
       toolbar_width += style.ItemSpacing.x + MeasureButtonWidth("View EULAs");
 
-    SameLine(GetWindowContentRegionMax().x - toolbar_width);
+    const float target_toolbar_x =
+        GetWindowContentRegionMax().x - toolbar_width;
+    if (GetContentRegionAvail().x >= toolbar_width + style.ItemSpacing.x) {
+      SameLine(std::max(GetCursorPosX(), target_toolbar_x));
+    }
+
     if (operation_in_progress) {
       if (ColoredButton("Cancel", kColRed, kColRedHover, kColRedActive))
         update_manager.cancel();
@@ -633,7 +796,13 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
         ProgressBar(-1.0f * static_cast<float>(GetTime()),
                     ImVec2(-FLT_MIN, ScalePx(14.0f)), "");
       } else {
-        const std::string label = std::format("{}%", update_state.progress);
+        std::string label = std::format("{}%", update_state.progress);
+        if (update_state.operation == UpdateTaskState::downloading &&
+            update_state.total_bytes_total > 0) {
+          label = std::format("{}% ({} / {})", update_state.progress,
+                              FormatBytes(update_state.total_bytes_downloaded),
+                              FormatBytes(update_state.total_bytes_total));
+        }
         ProgressBar(static_cast<float>(update_state.progress) / 100.0f,
                     ImVec2(-FLT_MIN, 0.0f), label.c_str());
       }
@@ -653,7 +822,10 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       status = std::format("Downloading {}...", update_count_text);
       break;
     case UpdateTaskState::installing:
-      status = std::format("Installing {}...", update_count_text);
+      if (update_state.message.empty() ||
+          update_state.message == "Installing updates...") {
+        status = std::format("Installing {}...", update_count_text);
+      }
       break;
     default:
       break;
@@ -667,48 +839,40 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       PopStyleColor();
     }
 
+    Spacing();
+    RenderActivitySparklines(activity);
+
     UpdateRebootFlow(update_state);
     RenderRebootBanner(update_state);
 
     if (!update_state.updates.empty()) {
       Spacing();
-      constexpr std::size_t kMaxVisibleUpdates = 4;
-      const bool cap_height = update_state.updates.size() > kMaxVisibleUpdates;
-      const ImGuiStyle &style = GetStyle();
-      const float header_height =
-          GetTextLineHeight() + style.CellPadding.y * 2.0f;
-      const float row_height =
-          GetFrameHeight() + style.CellPadding.y * 2.0f;
       const float list_height =
-          cap_height
-              ? (header_height +
-                 static_cast<float>(kMaxVisibleUpdates) * row_height +
-                 style.WindowPadding.y * 2.0f)
-              : 0.0f;
-      const ImGuiChildFlags list_child_flags =
-          ImGuiChildFlags_Borders |
-          (cap_height ? 0 : ImGuiChildFlags_AutoResizeY);
+          std::max(ScalePx(120.0f), GetContentRegionAvail().y);
       const ImGuiTableFlags list_table_flags =
           ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp |
-          (cap_height ? ImGuiTableFlags_ScrollY : 0);
+          ImGuiTableFlags_ScrollY;
 
       PushStyleColor(ImGuiCol_ChildBg, kColInsetBg);
-      if (BeginChild("AvailableUpdates", ImVec2(0.0f, list_height),
-                     list_child_flags)) {
+      if (BeginChild("AvailableUpdates", ImVec2(-FLT_MIN, list_height),
+                     ImGuiChildFlags_Borders)) {
         if (BeginTable("UpdateProgress", 2, list_table_flags)) {
-          if (cap_height)
-            TableSetupScrollFreeze(0, 1);
+          TableSetupScrollFreeze(0, 1);
+          const float status_col_width = std::max(
+              ScalePx(210.0f),
+              CalcTextSize("Installed (Restart)").x + style.CellPadding.x * 2.0f +
+                  ScalePx(8.0f));
           TableSetupColumn("Update", ImGuiTableColumnFlags_WidthStretch, 1.0f);
           TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
-                           ScalePx(160.0f));
+                           status_col_width);
           TableHeadersRow();
 
           for (std::size_t index = 0; index < update_state.updates.size();
                ++index) {
-            const int progress =
-                index < update_state.download_progress.size()
-                    ? update_state.download_progress[index]
-                    : 0;
+            const UpdateItemProgress item =
+                index < update_state.item_progress.size()
+                    ? update_state.item_progress[index]
+                    : UpdateItemProgress{};
             TableNextRow();
             TableNextColumn();
             AlignTextToFramePadding();
@@ -718,24 +882,81 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
 
             TableNextColumn();
             PushID(static_cast<int>(index));
-            if (update_state.operation == UpdateTaskState::downloading) {
-              const bool waiting = progress == 0;
+            switch (item.status) {
+            case UpdateItemStatus::initializing: {
+              PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
+              ProgressBar(-1.0f * static_cast<float>(GetTime()),
+                          ImVec2(-FLT_MIN, 0.0f), "Initializing...");
+              PopStyleColor();
+              break;
+            }
+            case UpdateItemStatus::verifying: {
+              PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
+              ProgressBar(-1.0f * static_cast<float>(GetTime()),
+                          ImVec2(-FLT_MIN, 0.0f), "Verifying...");
+              PopStyleColor();
+              break;
+            }
+            case UpdateItemStatus::downloading: {
+              const bool indeterminate =
+                  item.percent == 0 && item.bytes_total == 0;
               const std::string label =
-                  waiting ? "Waiting..." : std::format("{}%", progress);
-              const float fraction = waiting
-                                         ? -1.0f * static_cast<float>(GetTime())
-                                         : static_cast<float>(progress) / 100.0f;
+                  indeterminate
+                      ? "Downloading..."
+                      : (item.bytes_total > 0
+                             ? std::format("{}% ({})", item.percent,
+                                           FormatBytes(item.bytes_total))
+                             : std::format("{}%", item.percent));
+              const float fraction =
+                  indeterminate ? -1.0f * static_cast<float>(GetTime())
+                                : static_cast<float>(item.percent) / 100.0f;
               PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
               ProgressBar(fraction, ImVec2(-FLT_MIN, 0.0f), label.c_str());
               PopStyleColor();
-            } else if (progress == 100) {
+              break;
+            }
+            case UpdateItemStatus::installing: {
+              const bool indeterminate = item.percent == 0;
+              const std::string label =
+                  indeterminate ? "Installing..."
+                                : std::format("Installing {}%", item.percent);
+              const float fraction =
+                  indeterminate ? -1.0f * static_cast<float>(GetTime())
+                                : static_cast<float>(item.percent) / 100.0f;
+              PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
+              ProgressBar(fraction, ImVec2(-FLT_MIN, 0.0f), label.c_str());
+              PopStyleColor();
+              break;
+            }
+            case UpdateItemStatus::downloaded:
               AlignTextToFramePadding();
               TextColored(kColGreen, "Downloaded");
-            } else {
+              break;
+            case UpdateItemStatus::installed:
+              AlignTextToFramePadding();
+              TextColored(kColGreen, "Installed");
+              break;
+            case UpdateItemStatus::reboot_required:
+              AlignTextToFramePadding();
+              TextColored(kColAmber, "Installed (Restart)");
+              break;
+            case UpdateItemStatus::failed:
+              AlignTextToFramePadding();
+              TextColored(kColRed, "Failed");
+              break;
+            case UpdateItemStatus::queued:
+              AlignTextToFramePadding();
+              PushStyleColor(ImGuiCol_Text, kColTextMuted);
+              TextUnformatted("Queued");
+              PopStyleColor();
+              break;
+            case UpdateItemStatus::pending:
+            default:
               AlignTextToFramePadding();
               PushStyleColor(ImGuiCol_Text, kColTextMuted);
               TextUnformatted("Pending");
               PopStyleColor();
+              break;
             }
             PopID();
           }
@@ -768,60 +989,6 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       if (Button("Close"))
         CloseCurrentPopup();
       EndPopup();
-    }
-  }
-  EndChild();
-}
-
-void RenderLog(float expanded_height) {
-  static bool auto_scroll = true;
-  const std::string log_text = application_log.str();
-
-  PushStyleColor(ImGuiCol_ChildBg, kColCardBg);
-  const float child_height = g_log_expanded ? expanded_height : 0.0f;
-  const ImGuiChildFlags child_flags =
-      ImGuiChildFlags_Borders |
-      (g_log_expanded ? 0 : ImGuiChildFlags_AutoResizeY);
-  const bool open = BeginChild("LogCard", ImVec2(-FLT_MIN, child_height),
-                               child_flags);
-  PopStyleColor();
-
-  if (open) {
-    const char *toggle_label =
-        g_log_expanded ? "v  Activity Log" : ">  Activity Log";
-    PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    PushStyleColor(ImGuiCol_ButtonHovered, WithAlpha(kColText, 0.06f));
-    PushStyleColor(ImGuiCol_ButtonActive, WithAlpha(kColText, 0.12f));
-    if (Button(toggle_label))
-      g_log_expanded = !g_log_expanded;
-    PopStyleColor(3);
-
-    const float action_width = MeasureButtonWidth("Copy") +
-                               GetStyle().ItemSpacing.x +
-                               MeasureButtonWidth("Clear");
-    SameLine(GetWindowContentRegionMax().x - action_width);
-    if (Button("Copy"))
-      SetClipboardText(log_text.c_str());
-    SameLine();
-    if (Button("Clear"))
-      application_log.clear();
-
-    if (g_log_expanded) {
-      Spacing();
-      PushStyleColor(ImGuiCol_ChildBg, kColInsetBg);
-      if (BeginChild("LogScroll", ImVec2(-FLT_MIN, 0.0f),
-                     ImGuiChildFlags_Borders)) {
-        auto_scroll = GetScrollY() >= GetScrollMaxY();
-        const char *begin = log_text.data();
-        const char *end = begin + log_text.size();
-        while (end > begin && (end[-1] == '\n' || end[-1] == '\r'))
-          --end;
-        TextUnformatted(begin, end);
-        if (auto_scroll)
-          SetScrollHereY(1.0f);
-      }
-      EndChild();
-      PopStyleColor();
     }
   }
   EndChild();
@@ -893,7 +1060,6 @@ void StartAutomaticTasks(const StartupOptions &options) {
   ResetRebootFlow();
   g_cleanup_done = false;
   g_should_quit = false;
-  g_log_expanded = !options.auto_update_download_install;
 
   update_manager.set_fake_mode(fake_mode, options.auto_resume);
   activation_manager.set_fake_mode(fake_mode);
@@ -921,8 +1087,10 @@ void StartAutomaticTasks(const StartupOptions &options) {
   if (options.auto_update_download_install) {
     application_log.append(
         "[Startup] Automatically checking for and installing updates.\n");
-    update_manager.check_for_updates(true);
+  } else {
+    application_log.append("[Startup] Checking for updates.\n");
   }
+  update_manager.check_for_updates(options.auto_update_download_install);
 }
 
 void RenderUI() {
@@ -936,16 +1104,15 @@ void RenderUI() {
   Begin("Driver & Windows Updater", nullptr, flags);
 
   const UpdateSnapshot update_state = update_manager.snapshot();
+  activity_monitor.set_fake_mode(fake_mode, update_state.operation);
+  const ActivitySnapshot activity = activity_monitor.snapshot();
   RenderHeader(update_state);
   Spacing();
 
   RenderHardwareSpecs(fake_mode);
   Spacing();
 
-  RenderWindowsAndDriverUpdates(update_state);
-  Spacing();
-
-  RenderLog(ScalePx(175.0f));
+  RenderWindowsAndDriverUpdates(update_state, activity);
 
   End();
 }

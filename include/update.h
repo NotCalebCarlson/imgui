@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,13 +16,35 @@ enum class UpdateTaskState {
   failed,
 };
 
+enum class UpdateItemStatus {
+  pending,
+  queued,
+  initializing,
+  downloading,
+  verifying,
+  downloaded,
+  installing,
+  installed,
+  reboot_required,
+  failed,
+};
+
+struct UpdateItemProgress {
+  UpdateItemStatus status = UpdateItemStatus::pending;
+  int percent = 0;
+  std::uint64_t bytes_downloaded = 0;
+  std::uint64_t bytes_total = 0;
+};
+
 struct UpdateSnapshot {
   UpdateTaskState operation = UpdateTaskState::idle;
   std::string message;
   int progress = 0;
+  std::uint64_t total_bytes_downloaded = 0;
+  std::uint64_t total_bytes_total = 0;
   bool reboot_required = false;
   std::vector<std::string> updates;
-  std::vector<int> download_progress;
+  std::vector<UpdateItemProgress> item_progress;
   struct Eula {
     std::string title;
     std::string text;
