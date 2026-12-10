@@ -560,6 +560,49 @@ void RenderRebootBanner(const UpdateSnapshot &update_state) {
   }
 }
 
+void RenderItemProgressBar(int percent, const char *waiting_label) {
+  const bool indeterminate = percent <= 0;
+  const std::string label =
+      indeterminate ? waiting_label : std::format("{}%", percent);
+  const float fraction = indeterminate
+                             ? -1.0f * static_cast<float>(GetTime())
+                             : static_cast<float>(percent) / 100.0f;
+  PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
+  ProgressBar(fraction, ImVec2(-FLT_MIN, 0.0f), label.c_str());
+  PopStyleColor();
+}
+
+void RenderItemResultStatus(UpdateItemResult item_result,
+                            int download_progress) {
+  AlignTextToFramePadding();
+  switch (item_result) {
+  case UpdateItemResult::succeeded:
+    TextColored(kColGreen, "Installed");
+    break;
+  case UpdateItemResult::succeeded_with_errors:
+    TextColored(kColAmber, "Installed (warnings)");
+    break;
+  case UpdateItemResult::failed:
+    TextColored(kColRed, "Failed");
+    break;
+  case UpdateItemResult::aborted:
+    PushStyleColor(ImGuiCol_Text, kColTextMuted);
+    TextUnformatted("Cancelled");
+    PopStyleColor();
+    break;
+  case UpdateItemResult::pending:
+  default:
+    if (download_progress == 100) {
+      TextColored(kColGreen, "Downloaded");
+    } else {
+      PushStyleColor(ImGuiCol_Text, kColTextMuted);
+      TextUnformatted("Pending");
+      PopStyleColor();
+    }
+    break;
+  }
+}
+
 void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
   const bool operation_in_progress =
       update_state.operation == UpdateTaskState::searching ||
@@ -632,6 +675,9 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
       if (update_state.operation == UpdateTaskState::searching) {
         ProgressBar(-1.0f * static_cast<float>(GetTime()),
                     ImVec2(-FLT_MIN, ScalePx(14.0f)), "");
+      } else if (update_state.progress <= 0) {
+        ProgressBar(-1.0f * static_cast<float>(GetTime()),
+                    ImVec2(-FLT_MIN, 0.0f), "Preparing...");
       } else {
         const std::string label = std::format("{}%", update_state.progress);
         ProgressBar(static_cast<float>(update_state.progress) / 100.0f,
@@ -705,10 +751,19 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
 
           for (std::size_t index = 0; index < update_state.updates.size();
                ++index) {
-            const int progress =
+            const int dl_progress =
                 index < update_state.download_progress.size()
                     ? update_state.download_progress[index]
                     : 0;
+            const int inst_progress =
+                index < update_state.install_progress.size()
+                    ? update_state.install_progress[index]
+                    : 0;
+            const UpdateItemResult item_result =
+                index < update_state.install_results.size()
+                    ? update_state.install_results[index]
+                    : UpdateItemResult::pending;
+
             TableNextRow();
             TableNextColumn();
             AlignTextToFramePadding();
@@ -719,23 +774,35 @@ void RenderWindowsAndDriverUpdates(const UpdateSnapshot &update_state) {
             TableNextColumn();
             PushID(static_cast<int>(index));
             if (update_state.operation == UpdateTaskState::downloading) {
-              const bool waiting = progress == 0;
-              const std::string label =
-                  waiting ? "Waiting..." : std::format("{}%", progress);
-              const float fraction = waiting
-                                         ? -1.0f * static_cast<float>(GetTime())
-                                         : static_cast<float>(progress) / 100.0f;
-              PushStyleColor(ImGuiCol_PlotHistogram, kColBlue);
-              ProgressBar(fraction, ImVec2(-FLT_MIN, 0.0f), label.c_str());
-              PopStyleColor();
-            } else if (progress == 100) {
-              AlignTextToFramePadding();
-              TextColored(kColGreen, "Downloaded");
+              RenderItemProgressBar(dl_progress, "Waiting...");
+            } else if (update_state.operation == UpdateTaskState::installing) {
+              const int active_index = update_state.active_install_index;
+              const bool is_done =
+                  item_result != UpdateItemResult::pending ||
+                  inst_progress >= 100 ||
+                  (active_index >= 0 &&
+                   static_cast<int>(index) < active_index);
+              const bool is_active =
+                  !is_done &&
+                  ((active_index >= 0 &&
+                    static_cast<int>(index) == active_index) ||
+                   (active_index < 0 && index == 0));
+              if (is_done) {
+                RenderItemResultStatus(
+                    item_result != UpdateItemResult::pending
+                        ? item_result
+                        : UpdateItemResult::succeeded,
+                    dl_progress);
+              } else if (is_active) {
+                RenderItemProgressBar(inst_progress, "Installing...");
+              } else {
+                AlignTextToFramePadding();
+                PushStyleColor(ImGuiCol_Text, kColTextMuted);
+                TextUnformatted("Queued");
+                PopStyleColor();
+              }
             } else {
-              AlignTextToFramePadding();
-              PushStyleColor(ImGuiCol_Text, kColTextMuted);
-              TextUnformatted("Pending");
-              PopStyleColor();
+              RenderItemResultStatus(item_result, dl_progress);
             }
             PopID();
           }
